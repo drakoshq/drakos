@@ -7,9 +7,9 @@
 
 <p align="center">Secrets and passwords for developers.<br>Agents add keys. Only you can read them.</p>
 
-<p align="center">Windows · macOS (beta) · Linux</p>
+<p align="center">Windows · macOS · Linux</p>
 
-**Status:** early development. Nothing to install yet.
+**Status:** alpha. Early development, nothing to install yet.
 
 ## License
 
