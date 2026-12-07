@@ -1,0 +1,31 @@
+# Build output
+/target/
+node_modules/
+dist/
+
+# Never commit secrets or vault data
+.env
+.env.*
+!.env.example
+*.wyvern
+*.vault
+*.kdbx
+*.sqlite
+*.sqlite3
+*.db
+*.pem
+*.key
+*.p12
+*.pfx
+emergency-kit*.pdf
+*.log
+
+# Company material lives outside this repo
+/docs/
+/notes/
+.superpowers/
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.idea/
