@@ -20,8 +20,8 @@ export const PROJECTS: ProjectNode[] = [
       { name: "workers", count: 4, children: [] },
     ],
   },
-  { name: "acme-admin", count: 9, children: [] },
-  { name: "harbor", count: 11, children: [] },
+  { name: "acme-admin", count: 9, children: [{ name: "panel", count: 8, children: [] }] },
+  { name: "harbor", count: 11, children: [{ name: "mobile", count: 8, children: [] }] },
   { name: "ledger", count: 6, children: [] },
   { name: "portfolio", count: 0, children: [] },
 ];

@@ -8,6 +8,7 @@ import { parseRoute, toHash, type Route } from "./lib/routes";
 import { CreateVault } from "./screens/CreateVault";
 import { EmergencyKit } from "./screens/EmergencyKit";
 import { Unlock } from "./screens/Unlock";
+import { SecretsPage } from "./screens/secrets/SecretsPage";
 import { Shell, useLastProject } from "./shell/Shell";
 
 const home = (): Route => ({ name: "secrets", project: useLastProject().lastProject });
@@ -105,7 +106,7 @@ function Screen({ route }: { route: Route }) {
     case "kit":
       return <EmergencyKit />;
     case "secrets":
-      return <Shell crumbs={["Personal", ...route.project]} tab="Secrets" side={null}>{null}</Shell>;
+      return <SecretsPage project={route.project} />;
     case "logins":
       return <Shell crumbs={["Personal", "Logins"]} tab="Logins" side={null}>{null}</Shell>;
     case "activity":

@@ -103,3 +103,17 @@ mark{background:none;color:var(--text);text-decoration:underline;text-decoration
 .tab:hover{color:var(--text)}
 .cbrow{color:inherit}
 .search{cursor:pointer}.search:hover{border-color:var(--g500)}
+.t.fixed{table-layout:fixed}
+.t td.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.t tbody tr.click{cursor:pointer}
+.t tbody tr.click:hover td{background:var(--hover)}.t tbody tr.sel td,.t tbody tr.sel:hover td{background:var(--sel)}
+.t tbody tr:hover .acts,.t tbody tr:focus-within .acts,.t tbody tr:focus .acts{visibility:visible}
+.t tbody tr:focus-visible{outline:none}.t tbody tr:focus-visible td{background:var(--hover)}.t tbody tr:focus-visible td:first-child{box-shadow:inset 2px 0 0 var(--blue700)}
+.seg button{height:26px;padding:0 10px;border-radius:6px;display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
+.seg button.on{background:var(--sel);color:var(--text)}.seg button:not(.on):hover{color:var(--text)}
+.menu .mi{width:100%}.menu .mi:hover,.menu .mi:focus-visible{background:var(--hover);box-shadow:none;border-radius:8px}
+.ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+textarea.paste{width:100%;resize:none;font-size:14px;line-height:24px;display:block}
+.input.pasted{display:block;width:100%;height:auto;min-height:142px;padding:10px 12px;text-align:left;cursor:text}
+main{overflow-y:auto}

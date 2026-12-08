@@ -11,12 +11,22 @@ interface Layer {
 interface LayerStack {
   push(layer: Layer): void;
   remove(id: number): void;
+  /** What opened a layer: the focused element, or the control last pressed (WebKit doesn't focus clicked buttons). */
+  opener(): Element | null;
 }
 
 const LayerContext = createContext<LayerStack | null>(null);
 
 export function LayerProvider({ children }: { children: ReactNode }) {
   const stack = useRef<Layer[]>([]);
+  const pressed = useRef<Element | null>(null);
+  useEffect(() => {
+    const onPress = (e: PointerEvent) => {
+      pressed.current = (e.target as Element | null)?.closest?.("button, [href], [tabindex]") ?? null;
+    };
+    window.addEventListener("pointerdown", onPress, true);
+    return () => window.removeEventListener("pointerdown", onPress, true);
+  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -41,6 +51,10 @@ export function LayerProvider({ children }: { children: ReactNode }) {
       const opener = layer?.opener;
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     },
+    opener: () => {
+      const active = document.activeElement;
+      return active && active !== document.body ? active : pressed.current;
+    },
   });
   return <LayerContext.Provider value={api.current}>{children}</LayerContext.Provider>;
 }
@@ -55,7 +69,7 @@ export function useLayer(onEscape: () => void, active: boolean) {
   useEffect(() => {
     if (!active || !stack) return;
     const id = nextId++;
-    stack.push({ id, onEscape: () => handler.current(), opener: document.activeElement });
+    stack.push({ id, onEscape: () => handler.current(), opener: stack.opener() });
     return () => stack.remove(id);
   }, [active, stack]);
 }
