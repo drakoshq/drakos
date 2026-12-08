@@ -44,3 +44,25 @@ jobs:
         with:
           tool: cargo-audit
       - run: cargo audit
+
+  ui:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck -w ui
+      - run: npm test -w ui
+      - run: npm run build -w ui
+      - run: npm exec -w ui -- playwright install --with-deps chromium webkit
+      - run: npm run test:screens -w ui
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ui-test-output
+          path: |
+            ui/screens-out
+            ui/test-results
