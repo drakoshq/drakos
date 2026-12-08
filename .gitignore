@@ -37,3 +37,6 @@ Thumbs.db
 /ui/screens-out/
 /ui/test-results/
 /ui/playwright-report/
+
+# Tauri generated files
+/crates/app/gen/
