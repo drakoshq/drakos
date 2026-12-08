@@ -11,6 +11,8 @@
 
 **Status:** alpha. Early development, nothing to install yet.
 
+Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 [FSL-1.1-ALv2](LICENSE.md). Free to use, read and modify, but not to build a competing product. Each release becomes Apache-2.0 two years after it ships.
