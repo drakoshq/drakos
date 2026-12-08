@@ -3,6 +3,9 @@ name: Release build
 # Builds installers for all three systems and keeps them as workflow artifacts.
 # Publishes nothing. Also runs on pull requests that change this file, so the
 # release build is proven before it's needed.
+#
+# Third-party actions are pinned to commit SHAs (tag in the comment). Signing
+# secrets live only in the steps that use them.
 on:
   workflow_dispatch:
   pull_request:
@@ -19,44 +22,23 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      # Signing placeholders: each secret is passed on only when it is set.
-      - name: Signing environment
-        shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          signed=0
-          for name in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-            value="${!name}"
-            if [ -n "$value" ]; then
-              delim="EOF_$(openssl rand -hex 8)"
-              { echo "$name<<$delim"; echo "$value"; echo "$delim"; } >> "$GITHUB_ENV"
-              signed=1
-            fi
-          done
-          echo "SIGNED=$signed" >> "$GITHUB_ENV"
-
+      # Windows: import the code-signing certificate if one is configured.
+      # Only its thumbprint (not secret) is passed on to the build.
       - name: Windows certificate
         if: runner.os == 'Windows'
         shell: pwsh
@@ -70,18 +52,42 @@ jobs:
           $cert = Import-PfxCertificate -FilePath cert.pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
           Remove-Item cert.pfx
           "WINDOWS_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "SIGNED=1" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      # The build is the only step that sees the updater and Apple secrets.
+      # Each is exported only when set, so an empty secret never half-enables signing.
       - name: Build installers
         shell: bash
-        run: cd crates/app && npx tauri build
+        env:
+          S_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          S_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          S_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          S_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          S_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          S_APPLE_ID: ${{ secrets.APPLE_ID }}
+          S_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          S_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          names="TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            names="$names APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID"
+          fi
+          for name in $names; do
+            value=$(printenv "S_$name" || true)
+            if [ -n "$value" ]; then export "$name=$value"; fi
+          done
+          config=()
+          if [ -n "$WINDOWS_CERT_THUMBPRINT" ]; then
+            config=(--config "{\"bundle\":{\"windows\":{\"certificateThumbprint\":\"$WINDOWS_CERT_THUMBPRINT\",\"digestAlgorithm\":\"sha256\",\"timestampUrl\":\"http://timestamp.digicert.com\"}}}")
+          fi
+          case "$RUNNER_OS" in
+            Windows) signed=$([ -n "$WINDOWS_CERT_THUMBPRINT" ] && echo yes || echo no) ;;
+            macOS) signed=$([ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ] && echo yes || echo no) ;;
+            *) signed=no ;;
+          esac
+          cd crates/app && npx tauri build "${config[@]}"
+          if [ "$signed" = yes ]; then echo "Signed build ($RUNNER_OS)"; else echo "Unsigned build ($RUNNER_OS)"; fi
 
-      - name: Signing status
-        if: env.SIGNED != '1'
-        shell: bash
-        run: echo "Unsigned build (${{ runner.os }})"
-
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: drakos-${{ runner.os }}
           path: |

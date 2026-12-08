@@ -122,3 +122,5 @@ main{overflow-y:auto}
 .palette .row.gap6 .kbd{margin-right:0}
 .lrow:hover{background:var(--hover)}
 .card.l13.dim{color:var(--dim)}
+/* the field box (.input) draws the ring; inner controls must not add a second */
+.input input:focus-visible,.input textarea:focus-visible,.pinput:focus-visible{box-shadow:none}

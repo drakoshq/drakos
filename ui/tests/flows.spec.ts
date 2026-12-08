@@ -99,3 +99,12 @@ test("mac top bar leaves room for the window buttons", async ({ page }) => {
   const pad = await page.locator(".top").evaluate((el) => getComputedStyle(el).paddingLeft);
   expect(pad).toBe("84px");
 });
+
+test("text fields draw one focus ring, on the field box", async ({ page }) => {
+  await page.goto("/?fresh=1");
+  const input = page.getByLabel("Password", { exact: true });
+  await input.focus();
+  await page.keyboard.type("a");
+  expect(await input.evaluate((el) => getComputedStyle(el).boxShadow)).toBe("none");
+  expect(await input.evaluate((el) => getComputedStyle(el.parentElement!).boxShadow)).not.toBe("none");
+});

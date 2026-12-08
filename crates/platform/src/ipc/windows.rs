@@ -8,7 +8,7 @@
 
 use std::ffi::c_void;
 use std::io;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::ptr;
 use std::time::Duration;
 
@@ -20,11 +20,12 @@ use windows_sys::Win32::Foundation::{
     ERROR_PIPE_BUSY, HANDLE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{
@@ -104,8 +105,14 @@ fn token_user_sid(token: HANDLE) -> io::Result<String> {
     }
     // SAFETY: the call succeeded, so buf starts with a valid TOKEN_USER.
     let sid = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    // buf (which holds the SID) stays alive until sid_string returns.
+    sid_string(sid)
+}
+
+/// A SID as an `S-1-5-…` string. `sid` must point to a valid SID for the call.
+fn sid_string(sid: PSID) -> io::Result<String> {
     let mut wide: *mut u16 = ptr::null_mut();
-    // SAFETY: sid points into buf, which is still alive; wide receives a LocalAlloc string.
+    // SAFETY: the caller guarantees sid is valid; wide receives a LocalAlloc string.
     if unsafe { ConvertSidToStringSidW(sid, &mut wide) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -147,6 +154,46 @@ fn process_user_sid(pid: u32) -> io::Result<String> {
     token_user_sid(token.0)
 }
 
+/// The owner SID recorded in a kernel object's security descriptor.
+pub(crate) fn pipe_owner_sid(handle: RawHandle) -> io::Result<String> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: handle is a live pipe handle; owner points into sd, which we free after use.
+    let rc = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc as i32));
+    }
+    let _free = LocalMem(sd);
+    sid_string(owner)
+}
+
+/// Both the pipe's owner and the process serving it must be the current user.
+/// The owner can't be set to another user's SID without privileges a squatter
+/// lacks; the process check alone could be fooled by process-ID reuse.
+fn verify_server(client: &NamedPipeClient) -> Result<(), ConnectError> {
+    let me = current_user_sid()?;
+    let owner = pipe_owner_sid(client.as_raw_handle()).map_err(|_| ConnectError::ForeignServer)?;
+    check_owner(&owner, &me)?;
+    let mut pid = 0u32;
+    // SAFETY: the client handle is valid for the lifetime of `client`.
+    if unsafe { GetNamedPipeServerProcessId(client.as_raw_handle(), &mut pid) } == 0 {
+        return Err(ConnectError::Io(io::Error::last_os_error()));
+    }
+    let server_sid = process_user_sid(pid).map_err(|_| ConnectError::ForeignServer)?;
+    check_owner(&server_sid, &me)
+}
+
 pub(crate) fn check_owner(server_sid: &str, current_sid: &str) -> Result<(), ConnectError> {
     if server_sid == current_sid {
         Ok(())
@@ -155,14 +202,14 @@ pub(crate) fn check_owner(server_sid: &str, current_sid: &str) -> Result<(), Con
     }
 }
 
-/// A security descriptor granting GENERIC_ALL to `sid` only, with a protected DACL.
+/// A security descriptor owned by `sid` that grants GENERIC_ALL to `sid` only, with a protected DACL.
 struct OwnerOnly {
     sd: LocalMem,
 }
 
 impl OwnerOnly {
     fn new(sid: &str) -> io::Result<OwnerOnly> {
-        let sddl = to_wide(&format!("D:P(A;;GA;;;{sid})"));
+        let sddl = to_wide(&format!("O:{sid}D:P(A;;GA;;;{sid})"));
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: sddl is NUL-terminated; sd receives a LocalAlloc descriptor.
         let ok = unsafe {
@@ -188,7 +235,7 @@ impl OwnerOnly {
     }
 }
 
-fn create_instance(addr: &Addr, sid: &str, first: bool) -> io::Result<NamedPipeServer> {
+pub(crate) fn create_instance(addr: &Addr, sid: &str, first: bool) -> io::Result<NamedPipeServer> {
     let sd = OwnerOnly::new(sid)?;
     let mut attrs = sd.attributes();
     let mut opts = ServerOptions::new();
@@ -225,6 +272,14 @@ where
 }
 
 pub(crate) async fn connect(addr: &Addr) -> Result<NamedPipeClient, ConnectError> {
+    connect_with(addr, verify_server).await
+}
+
+/// Open the pipe, then run `verify` before returning it, so nothing is sent to an unverified server.
+async fn connect_with<V>(addr: &Addr, verify: V) -> Result<NamedPipeClient, ConnectError>
+where
+    V: Fn(&NamedPipeClient) -> Result<(), ConnectError>,
+{
     let mut attempts = 0;
     let client = loop {
         match ClientOptions::new().open(&addr.name) {
@@ -239,13 +294,7 @@ pub(crate) async fn connect(addr: &Addr) -> Result<NamedPipeClient, ConnectError
             Err(e) => return Err(ConnectError::Io(e)),
         }
     };
-    let mut pid = 0u32;
-    // SAFETY: the client handle is valid for the lifetime of `client`.
-    if unsafe { GetNamedPipeServerProcessId(client.as_raw_handle(), &mut pid) } == 0 {
-        return Err(ConnectError::Io(io::Error::last_os_error()));
-    }
-    let server_sid = process_user_sid(pid).map_err(|_| ConnectError::ForeignServer)?;
-    check_owner(&server_sid, &current_user_sid()?)?;
+    verify(&client)?;
     Ok(client)
 }
 
@@ -253,12 +302,35 @@ pub(crate) async fn connect(addr: &Addr) -> Result<NamedPipeClient, ConnectError
 mod tests {
     use super::*;
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW as SidToString;
-    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
         DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
         SE_DACL_PROTECTED,
     };
+
+    #[tokio::test]
+    async fn pipe_owner_is_current_user() {
+        let addr = test_addr("owner").unwrap();
+        let sid = current_user_sid().unwrap();
+        let server = create_instance(&addr, &sid, true).unwrap();
+        assert_eq!(pipe_owner_sid(server.as_raw_handle()).unwrap(), sid);
+    }
+
+    #[tokio::test]
+    async fn refuses_before_sending_when_verification_fails() {
+        use tokio::io::AsyncReadExt;
+        let addr = test_addr("verify").unwrap();
+        let sid = current_user_sid().unwrap();
+        let mut server = create_instance(&addr, &sid, true).unwrap();
+        let accept = tokio::spawn(async move {
+            server.connect().await.unwrap();
+            let mut buf = Vec::new();
+            server.read_to_end(&mut buf).await.unwrap_or(0)
+        });
+        let result = connect_with(&addr, |_| Err(ConnectError::ForeignServer)).await;
+        assert!(matches!(result, Err(ConnectError::ForeignServer)));
+        assert_eq!(accept.await.unwrap(), 0, "client sent nothing");
+    }
 
     #[test]
     fn refuses_foreign_pipe_owner() {

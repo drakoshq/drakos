@@ -34,6 +34,8 @@ pub type RawStream = sys::ClientStream;
 
 /// Close a connection that sends nothing for this long.
 const IDLE: Duration = Duration::from_secs(30);
+/// Give up on an app that accepts but never answers (stopped, wedged, under a debugger).
+const REPLY: Duration = Duration::from_secs(5);
 
 /// Where the app listens.
 #[derive(Debug, Clone)]
@@ -86,6 +88,8 @@ pub enum ConnectError {
     ForeignServer,
     #[error("unexpected reply from Drakos")]
     Protocol,
+    #[error("Drakos didn't answer")]
+    Timeout,
     #[error("IPC error: {0}")]
     Io(#[from] io::Error),
 }
@@ -101,6 +105,24 @@ pub async fn serve(endpoint: Endpoint, handler: Arc<dyn Handler>) -> Result<(), 
 
 /// Connect as `client` and complete the handshake.
 pub async fn connect(endpoint: &Endpoint, client: ClientKind) -> Result<Client, ConnectError> {
+    connect_within(endpoint, client, REPLY).await
+}
+
+async fn connect_within(
+    endpoint: &Endpoint,
+    client: ClientKind,
+    limit: Duration,
+) -> Result<Client, ConnectError> {
+    tokio::time::timeout(limit, handshake(endpoint, client, limit))
+        .await
+        .map_err(|_| ConnectError::Timeout)?
+}
+
+async fn handshake(
+    endpoint: &Endpoint,
+    client: ClientKind,
+    limit: Duration,
+) -> Result<Client, ConnectError> {
     let mut stream = sys::connect(&endpoint.addr).await?;
     let hello = Request::Hello {
         client,
@@ -111,7 +133,9 @@ pub async fn connect(endpoint: &Endpoint, client: ClientKind) -> Result<Client, 
         .await
         .map_err(|_| ConnectError::Protocol)?;
     match read_frame::<_, Response>(&mut stream).await {
-        Ok(Some(Response::Hello { protocol, .. })) if protocol == PROTOCOL => Ok(Client { stream }),
+        Ok(Some(Response::Hello { protocol, .. })) if protocol == PROTOCOL => {
+            Ok(Client { stream, limit })
+        }
         _ => Err(ConnectError::Protocol),
     }
 }
@@ -125,17 +149,23 @@ pub async fn connect_raw(endpoint: &Endpoint) -> Result<RawStream, ConnectError>
 /// A connected, greeted client.
 pub struct Client {
     stream: sys::ClientStream,
+    limit: Duration,
 }
 
 impl Client {
     pub async fn request(&mut self, req: Request) -> Result<Response, ConnectError> {
-        write_frame(&mut self.stream, &req)
+        let exchange = async {
+            write_frame(&mut self.stream, &req)
+                .await
+                .map_err(|_| ConnectError::Protocol)?;
+            match read_frame(&mut self.stream).await {
+                Ok(Some(resp)) => Ok(resp),
+                _ => Err(ConnectError::Protocol),
+            }
+        };
+        tokio::time::timeout(self.limit, exchange)
             .await
-            .map_err(|_| ConnectError::Protocol)?;
-        match read_frame(&mut self.stream).await {
-            Ok(Some(resp)) => Ok(resp),
-            _ => Err(ConnectError::Protocol),
-        }
+            .map_err(|_| ConnectError::Timeout)?
     }
 }
 
@@ -220,5 +250,58 @@ where
         if write_frame(&mut stream, &resp).await.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server that accepts connections and never answers (a stopped or wedged app).
+    async fn silent_server(tag: &str) -> Endpoint {
+        let endpoint = Endpoint::for_test(tag).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let addr = endpoint.addr.clone();
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&addr.dir)
+                .unwrap();
+            let listener = tokio::net::UnixListener::bind(&addr.socket).unwrap();
+            tokio::spawn(async move {
+                let mut held = Vec::new();
+                while let Ok((s, _)) = listener.accept().await {
+                    held.push(s);
+                }
+            });
+        }
+        #[cfg(windows)]
+        {
+            let sid = windows::current_user_sid().unwrap();
+            let mut server = windows::create_instance(&endpoint.addr, &sid, true).unwrap();
+            let addr = endpoint.addr.clone();
+            tokio::spawn(async move {
+                let mut held = Vec::new();
+                while server.connect().await.is_ok() {
+                    let next = windows::create_instance(&addr, &sid, false).unwrap();
+                    held.push(std::mem::replace(&mut server, next));
+                }
+            });
+        }
+        endpoint
+    }
+
+    #[tokio::test]
+    async fn connect_times_out_on_a_silent_server() {
+        let endpoint = silent_server("silent").await;
+        let started = std::time::Instant::now();
+        let result = connect_within(&endpoint, ClientKind::Cli, Duration::from_millis(300)).await;
+        assert!(
+            matches!(result, Err(ConnectError::Timeout)),
+            "{:?}",
+            result.err()
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 }
