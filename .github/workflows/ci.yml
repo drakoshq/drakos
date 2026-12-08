@@ -72,3 +72,81 @@ jobs:
           path: |
             ui/screens-out
             ui/test-results
+
+  e2e:
+    name: e2e (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver xvfb
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the app (bundled UI) and the CLI
+        run: |
+          cd crates/app && npx tauri build --debug --no-bundle && cd ../..
+          cargo build -p drakos-cli
+        shell: bash
+      - run: cargo install tauri-driver --locked --version 2.2.0
+      - name: EdgeDriver matching WebView2
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $keys = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          $v = ($keys | Where-Object { Test-Path $_ } | ForEach-Object { (Get-ItemProperty $_).pv } | Select-Object -First 1)
+          Write-Host "WebView2 $v"
+          Invoke-WebRequest "https://msedgedriver.microsoft.com/$v/edgedriver_win64.zip" -OutFile edgedriver.zip
+          Expand-Archive edgedriver.zip -DestinationPath edgedriver
+          "NATIVE_DRIVER=$pwd\edgedriver\msedgedriver.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Run e2e (Windows)
+        if: runner.os == 'Windows'
+        run: npm run e2e -w e2e
+      - name: Run e2e (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run e2e -w e2e
+
+  mac-smoke:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the app and the CLI
+        run: |
+          cd crates/app && npx tauri build --debug --no-bundle && cd ../..
+          cargo build -p drakos-cli
+      - name: Launch, query, screenshot, quit
+        run: |
+          ./target/debug/drakos-app &
+          APP=$!
+          for i in $(seq 1 30); do ./target/debug/drakos status && break; sleep 1; done
+          ./target/debug/drakos status
+          sleep 3
+          screencapture -x mac-app.png
+          kill $APP
+          sleep 2
+          set +e
+          ./target/debug/drakos status
+          code=$?
+          set -e
+          test "$code" -eq 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-app-screenshot
+          path: mac-app.png

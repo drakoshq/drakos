@@ -3,7 +3,8 @@
   "private": true,
   "license": "SEE LICENSE IN LICENSE.md",
   "workspaces": [
-    "ui"
+    "ui",
+    "e2e"
   ],
   "engines": {
     "node": ">=24"
