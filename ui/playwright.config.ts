@@ -7,7 +7,10 @@ export default defineConfig({
   testMatch: "*.spec.ts",
   snapshotPathTemplate: "{testDir}/__screens__/{projectName}/{arg}{ext}",
   // Baselines are rendered on Linux CI. Local runs only write screens-out/ for review.
+  // CI writes any missing baseline (uploaded as the ui-screens artifact for review);
+  // once committed, a mismatch fails the build.
   ignoreSnapshots: !process.env.CI,
+  updateSnapshots: process.env.CI ? "missing" : "none",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",

@@ -66,6 +66,11 @@ jobs:
       - run: npm exec -w ui -- playwright install --with-deps chromium webkit
       - run: npm run test:screens -w ui
       - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-screens
+          path: ui/tests/__screens__
+      - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: ui-test-output
