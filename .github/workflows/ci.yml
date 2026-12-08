@@ -21,7 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-22.04]
+        # macOS runs these in the mac job below, so one Mac runner covers it.
+        os: [windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -145,7 +146,8 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run e2e -w e2e
 
-  mac-smoke:
+  mac:
+    name: mac (rust + smoke)
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -160,6 +162,9 @@ jobs:
         run: |
           cd crates/app && npx tauri build --debug --no-bundle && cd ../..
           cargo build -p drakos-cli
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
       - name: Launch, query, screenshot, quit
         run: |
           ./target/debug/drakos-app &
