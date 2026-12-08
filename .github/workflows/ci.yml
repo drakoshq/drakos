@@ -118,6 +118,19 @@ jobs:
           Invoke-WebRequest "https://msedgedriver.microsoft.com/$v/edgedriver_win64.zip" -OutFile edgedriver.zip
           Expand-Archive edgedriver.zip -DestinationPath edgedriver
           "NATIVE_DRIVER=$pwd\edgedriver\msedgedriver.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Launch check (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath target\debug\drakos-app.exe -PassThru -RedirectStandardError app-err.txt -RedirectStandardOutput app-out.txt
+          Start-Sleep -Seconds 10
+          Write-Host "alive after 10 s: $(-not $p.HasExited)"
+          if ($p.HasExited) { Write-Host "exit code: $($p.ExitCode)" }
+          target\debug\drakos.exe status
+          Write-Host "--- stdout"; Get-Content app-out.txt
+          Write-Host "--- stderr"; Get-Content app-err.txt
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          Start-Sleep -Seconds 2
       - name: Run e2e (Windows)
         if: runner.os == 'Windows'
         run: npm run e2e -w e2e
