@@ -148,7 +148,9 @@ jobs:
 
   mac:
     name: mac (rust + smoke)
-    runs-on: macos-latest
+    # Intel pool: GitHub's arm64 macOS runners repeatedly had no capacity for this job.
+    # The arm64 build is still proven by the Release build's macos-latest bundle.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
