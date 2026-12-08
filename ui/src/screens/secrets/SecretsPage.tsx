@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useData } from "../../app/AppContext";
+import { useApp, useData } from "../../app/AppContext";
 import { useToast } from "../../app/toast";
 import { useBackend } from "../../backend/context";
 import { ENVS, type EnvName, type ProjectNode, type SecretRow, type SecretsView } from "../../backend/types";
@@ -16,6 +16,7 @@ import { SecretPanel } from "./SecretPanel";
 export function SecretsPage({ project }: { project: string[] }) {
   const backend = useBackend();
   const { remember } = useLastProject();
+  const { pendingSecret, clearPendingSecret } = useApp();
   const [env, setEnv] = useState<EnvName>("Production");
   const [selected, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ mode: AddMode; env: EnvName; name?: string } | null>(null);
@@ -27,6 +28,13 @@ export function SecretsPage({ project }: { project: string[] }) {
     setSelected(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+
+  useEffect(() => {
+    if (pendingSecret && pendingSecret.path.join("/") === key) {
+      setSelected(pendingSecret.name);
+      clearPendingSecret();
+    }
+  }, [pendingSecret, key, clearPendingSecret]);
 
   const title = project[project.length - 1]!;
   const empty = view && view.own.length === 0 && view.inherited.secrets.length === 0;

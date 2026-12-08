@@ -1,0 +1,64 @@
+import { expect, test } from "@playwright/test";
+import { shot } from "./support/shot";
+import { unlock } from "./support/unlock";
+
+test("08 palette", async ({ page }, info) => {
+  await unlock(page);
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Search" });
+  await expect(palette).toBeVisible();
+  await page.keyboard.type("resend");
+  await expect(palette.getByRole("option")).toHaveCount(5);
+  await expect(palette.getByText("Ctrl ↵")).toBeVisible();
+  await page.mouse.move(0, 0);
+  await shot(page, "08-command-palette", info);
+  await page.keyboard.press("Enter");
+  await expect(palette).toHaveCount(0);
+  await expect(page.getByText("Copied RESEND_API_KEY")).toBeVisible();
+});
+
+test("arrow keys move and Ctrl+Enter opens the secret", async ({ page }) => {
+  await unlock(page);
+  await page.keyboard.press("Control+K");
+  await page.keyboard.type("webhook");
+  await page.keyboard.press("Control+Enter");
+  await expect(page).toHaveURL(/#\/secrets\/acme\/workers$/);
+  await expect(page.getByRole("complementary", { name: "RESEND_WEBHOOK_SECRET" })).toBeVisible();
+});
+
+test("Enter on a login opens it", async ({ page }) => {
+  await unlock(page);
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.keyboard.type("resend");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("option", { name: /resend\.com/ })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#\/logins\/resend$/);
+});
+
+test("mac uses Meta+K", async ({ page }) => {
+  await unlock(page, "?platform=macos");
+  await expect(page.getByRole("button", { name: "Search" }).getByText("⌘ K")).toBeVisible();
+  await page.keyboard.press("Meta+K");
+  await expect(page.getByRole("dialog", { name: "Search" }).getByText("⌘ ↵")).toBeVisible();
+});
+
+test("Esc closes palette before panel", async ({ page }) => {
+  await unlock(page);
+  await page.getByRole("row", { name: /RESEND_API_KEY/ }).click();
+  await page.keyboard.press("Control+K");
+  await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Search" })).toHaveCount(0);
+  await expect(page.getByRole("complementary", { name: "RESEND_API_KEY" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("complementary", { name: "RESEND_API_KEY" })).toHaveCount(0);
+});
+
+test("no palette while locked", async ({ page }) => {
+  await page.goto("/#/unlock");
+  await page.keyboard.press("Control+K");
+  await expect(page.getByRole("dialog", { name: "Search" })).toHaveCount(0);
+});

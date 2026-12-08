@@ -30,6 +30,7 @@ export function App() {
   // Bumped on lock: remounts every screen so panels, menus and revealed values are dropped.
   const [session, setSession] = useState(0);
   const [secretKey, setSecretKey] = useState<string | null>(null);
+  const [pendingSecret, setPendingSecret] = useState<{ path: string[]; name: string } | null>(null);
 
   useEffect(() => {
     backend.vaultState().then(setVault);
@@ -80,8 +81,14 @@ export function App() {
           setVault("unlocked");
           navigate(home());
         },
+        openSecret: (path, name) => {
+          setPendingSecret({ path, name });
+          navigate({ name: "secrets", project: path });
+        },
+        pendingSecret,
+        clearPendingSecret: () => setPendingSecret(null),
       },
-    [route, navigate, lock, version, secretKey],
+    [route, navigate, lock, version, secretKey, pendingSecret],
   );
 
   if (!state || !route) return <div className="app" />;

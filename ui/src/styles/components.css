@@ -117,3 +117,7 @@ mark{background:none;color:var(--text);text-decoration:underline;text-decoration
 textarea.paste{width:100%;resize:none;font-size:14px;line-height:24px;display:block}
 .input.pasted{display:block;width:100%;height:auto;min-height:142px;padding:10px 12px;text-align:left;cursor:text}
 main{overflow-y:auto}
+.palette{position:absolute;left:50%;top:96px;transform:translateX(-50%);width:640px;max-width:calc(100vw - 32px);z-index:10}
+.pinput{font-size:16px;line-height:24px}
+.prow{cursor:pointer}
+.palette .row.gap6 .kbd{margin-right:0}

@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { CommandPalette } from "../screens/CommandPalette";
 import { useApp, useData } from "../app/AppContext";
 import { useAppInfo, useBackend } from "../backend/context";
 import { IconButton } from "../components/Button";
@@ -16,13 +17,25 @@ interface ShellProps {
   side: ReactNode;
   children: ReactNode;
   panel?: ReactNode;
-  onSearch?: () => void;
 }
 
-export function Shell({ crumbs, tab, side, children, panel, onSearch }: ShellProps) {
+export function Shell({ crumbs, tab, side, children, panel }: ShellProps) {
+  const [searching, setSearching] = useState(false);
+  const mac = labels(useAppInfo().platform).mod === "⌘";
+  const { lastProject } = useLastProject();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === "k" && (mac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        setSearching(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mac]);
   return (
     <div className="app">
-      <TopBar crumbs={crumbs} onSearch={onSearch} />
+      <TopBar crumbs={crumbs} onSearch={() => setSearching(true)} />
       <Tabs active={tab} />
       <div className="body">
         <aside className="side" aria-label="Navigation">
@@ -31,6 +44,7 @@ export function Shell({ crumbs, tab, side, children, panel, onSearch }: ShellPro
         <main>{children}</main>
         {panel}
       </div>
+      {searching && <CommandPalette path={lastProject} onClose={() => setSearching(false)} />}
     </div>
   );
 }

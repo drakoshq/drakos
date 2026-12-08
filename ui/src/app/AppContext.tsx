@@ -11,6 +11,10 @@ export interface AppState {
   secretKey: string | null;
   vaultCreated(secretKey: string): void;
   unlocked(): void;
+  /** Open a secret's panel, switching project if needed (palette Ctrl/⌘+Enter). */
+  openSecret(path: string[], name: string): void;
+  pendingSecret: { path: string[]; name: string } | null;
+  clearPendingSecret(): void;
 }
 
 export const AppContext = createContext<AppState | null>(null);
