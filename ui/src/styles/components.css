@@ -87,3 +87,19 @@ main{flex:1;min-width:0;padding:24px 28px;position:relative}
 .empty{position:absolute;left:50%;top:46%;transform:translate(-50%,-50%);text-align:center;width:360px}
 .empty .ico{width:44px;height:44px;border-radius:10px;border:1px solid var(--line2);display:grid;place-items:center;margin:0 auto 16px;color:var(--muted)}
 mark{background:none;color:var(--text);text-decoration:underline;text-decoration-color:var(--muted);text-decoration-thickness:1.5px;text-underline-offset:3px}
+
+/* interaction states (not in the static mockups) */
+.input:focus-within{border-color:var(--blue700);box-shadow:0 0 0 1px var(--blue700),0 0 0 4px rgba(0,113,246,.25)}
+.input.err:focus-within{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad),0 0 0 4px rgba(255,94,99,.2)}
+.input input{flex:1;height:100%;font-size:14px}
+.input input[type=password]{letter-spacing:.16em}
+.btn:disabled{opacity:.35;cursor:default}
+.btn:not(:disabled):hover{background:var(--hover)}.btn.p:not(:disabled):hover{background:#fff}
+.btn.ghost:not(:disabled):hover{color:var(--text)}
+.ibtn:hover{background:var(--hover);color:var(--text)}
+.ni:hover{background:var(--hover);color:var(--text)}.ni.on:hover{background:var(--sel)}
+.nilink{display:flex;align-items:center;gap:8px;flex:1;min-width:0;height:100%;color:inherit}
+.nilabel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab:hover{color:var(--text)}
+.cbrow{color:inherit}
+.search{cursor:pointer}.search:hover{border-color:var(--g500)}

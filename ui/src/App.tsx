@@ -1,11 +1,117 @@
-import { Mark } from "./components/Mark";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AppContext, type AppState } from "./app/AppContext";
+import { LayerProvider } from "./app/layers";
+import { ToastProvider } from "./app/toast";
+import { useBackend } from "./backend/context";
+import type { VaultState } from "./backend/types";
+import { parseRoute, toHash, type Route } from "./lib/routes";
+import { CreateVault } from "./screens/CreateVault";
+import { EmergencyKit } from "./screens/EmergencyKit";
+import { Unlock } from "./screens/Unlock";
+import { Shell, useLastProject } from "./shell/Shell";
+
+const home = (): Route => ({ name: "secrets", project: useLastProject().lastProject });
+
+/** Where a requested route actually lands, given the vault state. */
+export function resolve(route: Route | null, vault: VaultState, hasSecretKey: boolean): Route {
+  if (vault === "none") return route?.name === "kit" && hasSecretKey ? route : { name: "create" };
+  if (vault === "locked") return { name: "unlock" };
+  if (!route || route.name === "unlock" || route.name === "create") return home();
+  if (route.name === "kit" && !hasSecretKey) return home();
+  return route;
+}
 
 export function App() {
-  return (
-    <div className="app" style={{ alignItems: "center", justifyContent: "center" }}>
-      <span className="mark" style={{ width: 52, height: 52 }}>
-        <Mark />
-      </span>
-    </div>
+  const backend = useBackend();
+  const [vault, setVault] = useState<VaultState | null>(null);
+  const [hash, setHash] = useState(location.hash);
+  const [version, setVersion] = useState(0);
+  // Bumped on lock: remounts every screen so panels, menus and revealed values are dropped.
+  const [session, setSession] = useState(0);
+  const [secretKey, setSecretKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    backend.vaultState().then(setVault);
+    const onHash = () => setHash(location.hash);
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [backend]);
+
+  const route = vault ? resolve(parseRoute(hash), vault, secretKey !== null) : null;
+  const target = route ? toHash(route) : null;
+
+  useEffect(() => {
+    if (target && target !== hash) {
+      history.replaceState(null, "", target);
+      setHash(target);
+    }
+  }, [target, hash]);
+
+  const navigate = useCallback((r: Route) => {
+    const next = toHash(r);
+    if (location.hash !== next) location.hash = next;
+    setHash(next);
+  }, []);
+
+  const lock = useCallback(async () => {
+    await backend.lock();
+    setVault("locked");
+    setSecretKey(null);
+    setSession((s) => s + 1);
+    navigate({ name: "unlock" });
+  }, [backend, navigate]);
+
+  const state = useMemo<AppState | null>(
+    () =>
+      route && {
+        route,
+        navigate,
+        lock,
+        version,
+        invalidate: () => setVersion((v) => v + 1),
+        secretKey,
+        vaultCreated: (key) => {
+          setSecretKey(key);
+          setVault("unlocked");
+          navigate({ name: "kit" });
+        },
+        unlocked: () => {
+          setVault("unlocked");
+          navigate(home());
+        },
+      },
+    [route, navigate, lock, version, secretKey],
   );
+
+  if (!state || !route) return <div className="app" />;
+
+  return (
+    <AppContext.Provider value={state}>
+      <LayerProvider key={session}>
+        <ToastProvider>
+          <Screen route={route} />
+        </ToastProvider>
+      </LayerProvider>
+    </AppContext.Provider>
+  );
+}
+
+function Screen({ route }: { route: Route }) {
+  switch (route.name) {
+    case "unlock":
+      return <Unlock />;
+    case "create":
+      return <CreateVault />;
+    case "kit":
+      return <EmergencyKit />;
+    case "secrets":
+      return <Shell crumbs={["Personal", ...route.project]} tab="Secrets" side={null}>{null}</Shell>;
+    case "logins":
+      return <Shell crumbs={["Personal", "Logins"]} tab="Logins" side={null}>{null}</Shell>;
+    case "activity":
+    case "task":
+      return <Shell crumbs={["Personal", "Activity"]} tab="Activity" side={null}>{null}</Shell>;
+    case "settings":
+      return <Shell crumbs={["Personal", "Settings"]} tab="Settings" side={null}>{null}</Shell>;
+  }
 }
