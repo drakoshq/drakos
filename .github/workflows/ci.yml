@@ -133,7 +133,14 @@ jobs:
           Start-Sleep -Seconds 2
       - name: Run e2e (Windows)
         if: runner.os == 'Windows'
-        run: npm run e2e -w e2e
+        shell: pwsh
+        # msedgedriver hands the app its debugging port through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS,
+        # which WebView2 ignores in an elevated process, and the runner is elevated. Run the suite at
+        # medium integrity, as Tauri's own e2e workflow does (tauri-apps/wry#1782).
+        run: |
+          winget install gerardog.gsudo --accept-source-agreements --accept-package-agreements
+          icacls "$env:GITHUB_WORKSPACE" /grant "Everyone:(OI)(CI)F" | Out-Null
+          sudo --integrity Medium npm run e2e -w e2e
       - name: Run e2e (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run e2e -w e2e
