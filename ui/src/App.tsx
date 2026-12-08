@@ -9,6 +9,9 @@ import { CreateVault } from "./screens/CreateVault";
 import { EmergencyKit } from "./screens/EmergencyKit";
 import { Unlock } from "./screens/Unlock";
 import { SecretsPage } from "./screens/secrets/SecretsPage";
+import { Logins } from "./screens/Logins";
+import { ActivityPage } from "./screens/activity/ActivityPage";
+import { TaskDetail } from "./screens/activity/TaskDetail";
 import { Shell, useLastProject } from "./shell/Shell";
 
 const home = (): Route => ({ name: "secrets", project: useLastProject().lastProject });
@@ -115,10 +118,11 @@ function Screen({ route }: { route: Route }) {
     case "secrets":
       return <SecretsPage project={route.project} />;
     case "logins":
-      return <Shell crumbs={["Personal", "Logins"]} tab="Logins" side={null}>{null}</Shell>;
+      return <Logins loginId={route.loginId} />;
     case "activity":
+      return <ActivityPage filter={route.filter} />;
     case "task":
-      return <Shell crumbs={["Personal", "Activity"]} tab="Activity" side={null}>{null}</Shell>;
+      return <TaskDetail taskId={route.taskId} />;
     case "settings":
       return <Shell crumbs={["Personal", "Settings"]} tab="Settings" side={null}>{null}</Shell>;
   }

@@ -101,7 +101,6 @@ mark{background:none;color:var(--text);text-decoration:underline;text-decoration
 .nilink{display:flex;align-items:center;gap:8px;flex:1;min-width:0;height:100%;color:inherit}
 .nilabel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tab:hover{color:var(--text)}
-.cbrow{color:inherit}
 .search{cursor:pointer}.search:hover{border-color:var(--g500)}
 .t.fixed{table-layout:fixed}
 .t td.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -121,3 +120,5 @@ main{overflow-y:auto}
 .pinput{font-size:16px;line-height:24px}
 .prow{cursor:pointer}
 .palette .row.gap6 .kbd{margin-right:0}
+.lrow:hover{background:var(--hover)}
+.card.l13.dim{color:var(--dim)}
