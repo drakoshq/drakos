@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/wyvern-lockup-white.svg">
-    <img alt="Wyvern" src="assets/logo/wyvern-lockup-black.svg" height="44">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/drakos-lockup-white.svg">
+    <img alt="Drakos" src="assets/logo/drakos-lockup-black.svg" height="44">
   </picture>
 </p>
 
