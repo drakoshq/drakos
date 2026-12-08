@@ -41,6 +41,7 @@ export function parseRoute(hash: string): Route | null {
     case "task":
       return rest.length === 1 ? { name: "task", taskId: rest[0]! } : null;
     case "settings":
+      if (rest.length === 0) return { name: "settings", page: "security" };
       return rest.length === 1 && PAGES.includes(rest[0] as SettingsPage)
         ? { name: "settings", page: rest[0] as SettingsPage }
         : null;

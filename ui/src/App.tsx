@@ -12,7 +12,8 @@ import { SecretsPage } from "./screens/secrets/SecretsPage";
 import { Logins } from "./screens/Logins";
 import { ActivityPage } from "./screens/activity/ActivityPage";
 import { TaskDetail } from "./screens/activity/TaskDetail";
-import { Shell, useLastProject } from "./shell/Shell";
+import { SettingsPage } from "./screens/settings/SettingsPage";
+import { useLastProject } from "./shell/Shell";
 
 const home = (): Route => ({ name: "secrets", project: useLastProject().lastProject });
 
@@ -124,6 +125,6 @@ function Screen({ route }: { route: Route }) {
     case "task":
       return <TaskDetail taskId={route.taskId} />;
     case "settings":
-      return <Shell crumbs={["Personal", "Settings"]} tab="Settings" side={null}>{null}</Shell>;
+      return <SettingsPage page={route.page} />;
   }
 }

@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { unlock } from "./support/unlock";
 
-const READY = ["#/secrets/acme/api", "#/secrets/ledger", "#/secrets/portfolio", "#/logins", "#/activity", "#/task/t-stripe"];
+const READY = ["#/secrets/acme/api", "#/secrets/ledger", "#/secrets/portfolio", "#/logins", "#/activity", "#/task/t-stripe", "#/settings/security", "#/settings/agents"];
 // Routes whose screens arrive in later tasks; their fixme is removed when they land.
-const LATER = ["#/settings/security", "#/settings/agents"];
+const LATER: string[] = [];
 
 async function go(page: import("@playwright/test").Page, hash: string) {
   await page.evaluate((h) => (location.hash = h), hash);

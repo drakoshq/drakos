@@ -31,3 +31,7 @@ test("path segments are decoded and encoded", () => {
 test("malformed escapes are null, not a crash", () => {
   expect(parseRoute("#/secrets/%E0%A4%A")).toBeNull();
 });
+
+test("#/settings alone means security", () => {
+  expect(parseRoute("#/settings")).toEqual({ name: "settings", page: "security" });
+});
