@@ -1,0 +1,129 @@
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use drakos_core::ipc::ClientKind;
+use drakos_core::ipc::{
+    ErrorCode, MAX_FRAME, Request, Response, VaultState, body_len, decode, encode,
+};
+use drakos_platform::ipc::{ConnectError, Endpoint, ServeError, connect, connect_raw, serve};
+use support::{StatusHandler, start};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+async fn read_response<S: AsyncReadExt + Unpin>(s: &mut S) -> Response {
+    let mut header = [0u8; 4];
+    s.read_exact(&mut header).await.unwrap();
+    let mut body = vec![0u8; body_len(header).unwrap()];
+    s.read_exact(&mut body).await.unwrap();
+    decode(&body).unwrap()
+}
+
+#[tokio::test]
+async fn status_round_trip() {
+    let endpoint = start("status_round_trip").await;
+    let mut client = connect(&endpoint, ClientKind::Cli).await.unwrap();
+    let resp = client.request(Request::Status {}).await.unwrap();
+    assert_eq!(
+        resp,
+        Response::Status {
+            app_version: "test".into(),
+            vault: VaultState::None
+        }
+    );
+}
+
+#[tokio::test]
+async fn not_running_is_reported() {
+    let endpoint = Endpoint::for_test("not_running_is_reported").unwrap();
+    assert!(matches!(
+        connect(&endpoint, ClientKind::Cli).await,
+        Err(ConnectError::NotRunning)
+    ));
+}
+
+#[tokio::test]
+async fn second_server_is_refused() {
+    let endpoint = start("second_server_is_refused").await;
+    let second = serve(endpoint, Arc::new(StatusHandler)).await;
+    assert!(
+        matches!(second, Err(ServeError::AlreadyRunning)),
+        "{second:?}"
+    );
+}
+
+#[tokio::test]
+async fn non_hello_first_message_is_rejected() {
+    let endpoint = start("non_hello_first").await;
+    let mut raw = connect_raw(&endpoint).await.unwrap();
+    raw.write_all(&encode(&Request::Status {}).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        read_response(&mut raw).await,
+        Response::Error {
+            code: ErrorCode::HelloRequired
+        }
+    );
+}
+
+#[tokio::test]
+async fn oversized_length_closes_without_allocating() {
+    let endpoint = start("oversized_length").await;
+    let mut raw = connect_raw(&endpoint).await.unwrap();
+    raw.write_all(&u32::MAX.to_le_bytes()).await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(1), async {
+        let resp = read_response(&mut raw).await;
+        let mut rest = Vec::new();
+        let n = raw.read_to_end(&mut rest).await.unwrap_or(0);
+        (resp, n)
+    })
+    .await
+    .expect("server answered within 1 s");
+    assert_eq!(
+        result,
+        (
+            Response::Error {
+                code: ErrorCode::BadRequest
+            },
+            0
+        )
+    );
+    assert!(MAX_FRAME < u32::MAX as usize);
+}
+
+#[tokio::test]
+async fn server_survives_garbage_client() {
+    let endpoint = start("garbage_client").await;
+    {
+        let mut raw = connect_raw(&endpoint).await.unwrap();
+        let garbage: Vec<u8> = (0..1024u32)
+            .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+            .collect();
+        let _ = raw.write_all(&garbage).await;
+    }
+    let mut client = connect(&endpoint, ClientKind::Cli).await.unwrap();
+    assert!(matches!(
+        client.request(Request::Status {}).await,
+        Ok(Response::Status { .. })
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn refuses_insecure_socket_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let endpoint = Endpoint::for_test("insecure_dir").unwrap();
+    std::fs::create_dir_all(endpoint.socket_dir()).unwrap();
+    std::fs::set_permissions(
+        endpoint.socket_dir(),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let served = serve(endpoint.clone(), Arc::new(StatusHandler)).await;
+    assert!(matches!(served, Err(ServeError::Insecure)), "{served:?}");
+    assert!(matches!(
+        connect(&endpoint, ClientKind::Cli).await,
+        Err(ConnectError::ForeignServer)
+    ));
+}

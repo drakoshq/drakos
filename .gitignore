@@ -29,3 +29,14 @@ emergency-kit*.pdf
 .DS_Store
 Thumbs.db
 .idea/
+
+# UI and test output
+/ui/node_modules/
+/e2e/node_modules/
+/ui/dist/
+/ui/screens-out/
+/ui/test-results/
+/ui/playwright-report/
+
+# Tauri generated files
+/crates/app/gen/

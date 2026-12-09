@@ -1,0 +1,28 @@
+/* Vercel Geist dark tokens, ported one-to-one from the approved mockups (build.py). */
+@font-face{font-family:"Geist";src:url("../assets/fonts/Geist.ttf") format("truetype");font-weight:100 900;font-style:normal;font-display:block}
+:root{--bg100:#0a0a0a;--bg200:#000;
+ --g100:#1a1a1a;--g200:#1f1f1f;--g300:#292929;--g400:#2e2e2e;--g500:#454545;--g600:#878787;--g700:#8f8f8f;--g800:#7d7d7d;--g900:#a1a1a1;--g1000:#ededed;
+ --green700:#00ab3e;--green900:#00ca52;--red700:#f13242;--red900:#ff5e63;--amber700:#ffb200;--amber900:#ff9900;--blue700:#0071f6;--blue900:#50a8ff;
+ /* roles (Geist usage: 100-300 backgrounds, 400-600 borders, 900 secondary text, 1000 primary text) */
+ --bg:var(--bg100);--raised:var(--bg100);--side:var(--bg100);--line:var(--g200);--line2:var(--g400);
+ --text:var(--g1000);--muted:var(--g900);--dim:var(--g800);--faint:var(--g500);--hover:var(--g100);--sel:var(--g200);
+ --ok:var(--green900);--bad:var(--red900);--warn:var(--amber900)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#000;font-family:'Geist',system-ui,sans-serif;font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1;color:var(--text);-webkit-font-smoothing:antialiased}
+.app{width:100vw;height:100vh;background:var(--bg);display:flex;flex-direction:column;overflow:hidden;position:relative}
+.h24{font-size:24px;line-height:32px;font-weight:600;letter-spacing:-.02em}
+.h16{font-size:16px;line-height:24px;font-weight:600;letter-spacing:-.01em}
+.l14{font-size:14px;line-height:20px}.l14s{font-size:14px;line-height:20px;font-weight:500}
+.l13{font-size:13px;line-height:16px}.l12{font-size:12px;line-height:16px;font-weight:500;text-transform:uppercase;letter-spacing:.04em}
+.muted{color:var(--muted)}.dim{color:var(--dim)}.faint{color:var(--faint)}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.blue{color:var(--blue900)}a,.link{color:var(--blue900)}::selection{background:var(--blue700);color:#fff}
+.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.ic.s{width:14px;height:14px}.ic.l{width:20px;height:20px}
+.row{display:flex;align-items:center}.gap4{gap:4px}.gap6{gap:6px}.gap8{gap:8px}.gap12{gap:12px}.grow{flex:1}
+html,body,#root{height:100%;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:inherit}
+button:disabled{cursor:default}
+a{text-decoration:none}
+h1,h2,h3{font:inherit;margin:0}
+input,textarea{font:inherit;color:inherit;background:none;border:0;outline:none;min-width:0}
+:focus{outline:none}
+:focus-visible{box-shadow:0 0 0 1px var(--blue700),0 0 0 4px rgba(0,113,246,.25);border-radius:8px}
