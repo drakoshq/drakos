@@ -86,6 +86,33 @@ fn prefs_set(
     Ok(state.view())
 }
 
+/// Save one custom theme to a file the user picks. Returns "saved" or "cancelled".
+#[tauri::command]
+async fn theme_export(app: AppHandle, id: String) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let theme = {
+        let state = app.state::<PrefsState>();
+        let prefs = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+        let bare = id.strip_prefix("custom:").unwrap_or(&id);
+        prefs.custom_themes.iter().find(|t| t.id == bare).cloned()
+    };
+    let theme = theme.ok_or("no such theme")?;
+    let text = prefs::theme_file_text(&theme);
+    let dialog = app
+        .dialog()
+        .file()
+        .add_filter("Drakos theme", &["json"])
+        .set_file_name(format!("{}.json", theme.name));
+    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|_| "dialog failed")?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+        return Ok("cancelled".into());
+    };
+    std::fs::write(path, text).map_err(|_| "couldn't save")?;
+    Ok("saved".into())
+}
+
 #[tauri::command]
 fn ui_ready(app: AppHandle) {
     window::reveal(&app);
@@ -96,8 +123,13 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             window::summon(app);
         }))
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            app_info, prefs_get, prefs_set, ui_ready
+            app_info,
+            prefs_get,
+            prefs_set,
+            ui_ready,
+            theme_export
         ])
         .setup(|app| {
             let handle = app.handle().clone();

@@ -1,4 +1,5 @@
 // Where preferences come from: Rust in the app, memory in the browser build.
+import { themeFileText } from "../theme/themeFile";
 import { DEFAULT_PREFS, type Prefs, type PrefsView, type ShortcutError, type ShortcutId } from "./types";
 
 export type AppEvent = "open-search" | "lock";
@@ -96,7 +97,7 @@ export class MemoryPrefs implements PrefsStore {
   async exportTheme(id: string) {
     const t = this.prefs.customThemes.find((c) => `custom:${c.id}` === id || c.id === id);
     if (!t) return "cancelled" as const;
-    this.lastExport = JSON.stringify(t);
+    this.lastExport = themeFileText(t);
     return "saved" as const;
   }
   onEvent(name: AppEvent, cb: () => void) {

@@ -257,6 +257,25 @@ pub fn validate(p: &Prefs) -> bool {
             .all(|(id, c)| shortcut_ok(*id, c.as_deref()))
 }
 
+/// The exported theme file (same text as the UI's `themeFileText`).
+pub fn theme_file_text(t: &CustomTheme) -> String {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ThemeFile<'a> {
+        drakos_theme: u8,
+        name: &'a str,
+        accent: &'a str,
+        tint: u8,
+    }
+    let file = ThemeFile {
+        drakos_theme: 1,
+        name: &t.name,
+        accent: &t.accent,
+        tint: t.tint,
+    };
+    serde_json::to_string_pretty(&file).unwrap_or_default()
+}
+
 /// Write atomically: a temporary file, then a rename over the old one.
 pub fn save(path: &Path, prefs: &Prefs) -> io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -425,6 +444,24 @@ mod tests {
         let path = d.path().join("prefs.json");
         fs::write(&path, r#"{"shortcuts":{"search":null}}"#).unwrap();
         assert!(!load(&path).shortcuts.contains_key(&ShortcutId::Search));
+    }
+
+    #[test]
+    fn theme_file_matches_ui_format() {
+        // Same fixture as ui/tests/unit/themeFile.test.ts.
+        let fixture = "{
+  \"drakosTheme\": 1,
+  \"name\": \"Moss\",
+  \"accent\": \"#3f8f4a\",
+  \"tint\": 40
+}";
+        let t = CustomTheme {
+            id: "0a1b2c3d".into(),
+            name: "Moss".into(),
+            accent: "#3f8f4a".into(),
+            tint: 40,
+        };
+        assert_eq!(theme_file_text(&t), fixture);
     }
 
     #[test]

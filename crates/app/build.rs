@@ -6,6 +6,7 @@ fn main() {
             "prefs_get",
             "prefs_set",
             "ui_ready",
+            "theme_export",
         ]));
     tauri_build::try_build(attrs).expect("tauri build script");
 }
