@@ -15,6 +15,10 @@ export interface AppState {
   openSecret(path: string[], name: string): void;
   pendingSecret: { path: string[]; name: string } | null;
   clearPendingSecret(): void;
+  /** Open Add secrets on a project (the Add secrets shortcut). */
+  requestAdd(path: string[]): void;
+  pendingAdd: string[] | null;
+  clearPendingAdd(): void;
 }
 
 export const AppContext = createContext<AppState | null>(null);

@@ -35,6 +35,7 @@ export function App() {
   const [session, setSession] = useState(0);
   const [secretKey, setSecretKey] = useState<string | null>(null);
   const [pendingSecret, setPendingSecret] = useState<{ path: string[]; name: string } | null>(null);
+  const [pendingAdd, setPendingAdd] = useState<string[] | null>(null);
 
   useEffect(() => {
     backend.vaultState().then(setVault);
@@ -91,8 +92,14 @@ export function App() {
         },
         pendingSecret,
         clearPendingSecret: () => setPendingSecret(null),
+        requestAdd: (path) => {
+          setPendingAdd(path);
+          navigate({ name: "secrets", project: path });
+        },
+        pendingAdd,
+        clearPendingAdd: () => setPendingAdd(null),
       },
-    [route, navigate, lock, version, secretKey, pendingSecret],
+    [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd],
   );
 
   if (!state || !route) return <div className="app" />;

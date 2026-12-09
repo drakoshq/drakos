@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CommandPalette } from "../screens/CommandPalette";
 import { useApp, useData } from "../app/AppContext";
 import { useAppInfo, useBackend } from "../backend/context";
@@ -7,6 +7,8 @@ import { Kbd } from "../components/Kbd";
 import { Icon, type IconName } from "../components/Icon";
 import { Mark } from "../components/Mark";
 import { labels } from "../lib/platform";
+import { ariaCombo, bindings, comboFromEvent, formatCombo, matches } from "../app/shortcuts";
+import { usePrefs } from "../prefs/AppearanceProvider";
 import { toHash, type Route } from "../lib/routes";
 
 export type Tab = "Secrets" | "Logins" | "Activity" | "Settings";
@@ -23,16 +25,39 @@ export function Shell({ crumbs, tab, side, children, panel }: ShellProps) {
   const [searching, setSearching] = useState(false);
   const mac = labels(useAppInfo().platform).mod === "⌘";
   const { lastProject } = useLastProject();
+  const { lock, navigate, requestAdd } = useApp();
+  const { prefs, store } = usePrefs();
+  const b = bindings(prefs);
+  const keys = useRef({ b, lastProject, lock, navigate, requestAdd });
+  keys.current = { b, lastProject, lock, navigate, requestAdd };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() === "k" && (mac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      if (document.documentElement.dataset.recording) return;
+      const k = keys.current;
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+      const run = (f: () => void) => {
         e.preventDefault();
-        setSearching(true);
-      }
+        f();
+      };
+      if (matches(e, k.b.search, mac)) return run(() => setSearching(true));
+      if (matches(e, k.b.lock, mac)) return run(() => void k.lock());
+      if (typing) return;
+      if (matches(e, k.b.addSecrets, mac)) return run(() => k.requestAdd(k.lastProject));
+      if (matches(e, k.b.settings, mac)) return run(() => k.navigate({ name: "settings", page: "general" }));
+      const tab = { "Mod+1": "secrets", "Mod+2": "logins", "Mod+3": "activity" }[comboFromEvent(e, mac) ?? ""];
+      if (tab === "secrets") return run(() => k.navigate({ name: "secrets", project: k.lastProject }));
+      if (tab === "logins") return run(() => k.navigate({ name: "logins" }));
+      if (tab === "activity") return run(() => k.navigate({ name: "activity", filter: "all" }));
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [mac]);
+    const offSearch = store.onEvent("open-search", () => setSearching(true));
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      offSearch();
+    };
+  }, [mac, store]);
   return (
     <div className="app">
       <TopBar crumbs={crumbs} onSearch={() => setSearching(true)} />
@@ -56,6 +81,8 @@ function TopBar({ crumbs, onSearch }: { crumbs: string[]; onSearch?: () => void 
   const settings = useData(() => backend.settings(), []);
   const l = labels(info.platform);
   const minutes = settings?.autoLockMinutes ?? 5;
+  const search = bindings(usePrefs().prefs).search ?? "Mod+K";
+  const mac = l.mod === "⌘";
   const lockLabel = `Lock now · auto-locks after ${minutes >= 60 ? `${minutes / 60} h` : `${minutes} min`}`;
   return (
     <header className="top" style={l.trafficLights ? { paddingLeft: 84 } : undefined} data-tauri-drag-region={l.trafficLights || undefined}>
@@ -74,12 +101,12 @@ function TopBar({ crumbs, onSearch }: { crumbs: string[]; onSearch?: () => void 
         </span>
       </span>
       <span className="grow" />
-      <button type="button" className="search l13" onClick={onSearch} aria-label="Search" aria-keyshortcuts={l.mod === "⌘" ? "Meta+K" : "Control+K"}>
+      <button type="button" className="search l13" onClick={onSearch} aria-label="Search" aria-keyshortcuts={ariaCombo(search, mac)}>
         <Icon name="search" size={14} />
         <span className="grow" style={{ textAlign: "left" }}>
           Search
         </span>
-        <Kbd>{`${l.mod} K`}</Kbd>
+        <Kbd>{formatCombo(search, mac).join(" ")}</Kbd>
       </button>
       <IconButton bordered icon="lock" label={lockLabel} onClick={() => void lock()} />
     </header>
