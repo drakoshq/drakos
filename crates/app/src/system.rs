@@ -69,6 +69,27 @@ pub fn register_all(
     errors
 }
 
+/// A changed global shortcut the OS refused goes back to its previous combo,
+/// so the working one keeps working. Returns the fixed prefs and what was put back.
+pub fn revert_taken(
+    old: &Prefs,
+    mut new: Prefs,
+    errors: &BTreeMap<ShortcutId, ShortcutError>,
+) -> (Prefs, Vec<ShortcutId>) {
+    let mut reverted = Vec::new();
+    for (id, _) in GLOBALS {
+        let changed = old.shortcuts.get(&id) != new.shortcuts.get(&id);
+        if changed && errors.get(&id) == Some(&ShortcutError::Taken) {
+            match old.shortcuts.get(&id) {
+                Some(c) => new.shortcuts.insert(id, c.clone()),
+                None => new.shortcuts.remove(&id),
+            };
+            reverted.push(id);
+        }
+    }
+    (new, reverted)
+}
+
 /// Which registered shortcut does what.
 #[derive(Default)]
 pub struct GlobalMap(Mutex<Vec<(Shortcut, ShortcutId)>>);
@@ -237,6 +258,29 @@ mod tests {
             wanted(&p),
             vec![(ShortcutId::GlobalSearch, "Alt+F5".to_string())]
         );
+    }
+
+    #[test]
+    fn a_taken_new_global_keeps_the_old_one() {
+        let old = Prefs::default();
+        let mut new = Prefs::default();
+        new.shortcuts
+            .insert(ShortcutId::GlobalSearch, Some("Mod+Shift+J".into()));
+        new.contrast = 120;
+        let errors = BTreeMap::from([(ShortcutId::GlobalSearch, ShortcutError::Taken)]);
+        let (fixed, reverted) = revert_taken(&old, new, &errors);
+        assert!(!fixed.shortcuts.contains_key(&ShortcutId::GlobalSearch));
+        assert_eq!(fixed.contrast, 120, "other changes stay");
+        assert_eq!(reverted, vec![ShortcutId::GlobalSearch]);
+    }
+
+    #[test]
+    fn an_unchanged_taken_global_is_left_alone() {
+        let old = Prefs::default();
+        let errors = BTreeMap::from([(ShortcutId::OpenDrakos, ShortcutError::Taken)]);
+        let (fixed, reverted) = revert_taken(&old, Prefs::default(), &errors);
+        assert_eq!(fixed, Prefs::default());
+        assert!(reverted.is_empty());
     }
 
     #[test]

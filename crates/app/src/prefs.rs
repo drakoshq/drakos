@@ -238,6 +238,16 @@ pub fn combo_ok(combo: &str) -> bool {
     mods_ok && key_ok
 }
 
+/// `load`, and on the very first run write the defaults so "first run" happens once.
+pub fn load_or_init(path: &Path) -> (Prefs, bool) {
+    if path.exists() {
+        return (load(path), false);
+    }
+    let p = Prefs::default();
+    let _ = save(path, &p);
+    (p, true)
+}
+
 /// Strict check for preferences sent by the UI. Nothing is silently fixed.
 pub fn validate(p: &Prefs) -> bool {
     let mut seen: Vec<CustomTheme> = Vec::new();
@@ -443,6 +453,18 @@ mod tests {
         let path = d.path().join("prefs.json");
         fs::write(&path, r#"{"shortcuts":{"search":null}}"#).unwrap();
         assert!(!load(&path).shortcuts.contains_key(&ShortcutId::Search));
+    }
+
+    #[test]
+    fn first_load_writes_the_file_once() {
+        let d = dir();
+        let path = d.path().join("prefs.json");
+        let (p, first) = load_or_init(&path);
+        assert!(first);
+        assert_eq!(p, Prefs::default());
+        assert!(path.exists());
+        let (_, again) = load_or_init(&path);
+        assert!(!again);
     }
 
     #[test]

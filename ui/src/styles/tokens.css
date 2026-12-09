@@ -12,7 +12,8 @@
  color-scheme:dark}
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:var(--bg200);font-family:'Geist',system-ui,sans-serif;font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1;color:var(--text);-webkit-font-smoothing:antialiased}
-.app{width:100vw;height:100vh;background:var(--bg);display:flex;flex-direction:column;overflow:hidden;position:relative}
+/* zoom (text size) scales vw/vh too, so divide it back out */
+.app{width:calc(100vw / var(--zoom, 1));height:calc(100vh / var(--zoom, 1));background:var(--bg);display:flex;flex-direction:column;overflow:hidden;position:relative}
 .h24{font-size:24px;line-height:32px;font-weight:600;letter-spacing:-.02em}
 .h16{font-size:16px;line-height:24px;font-weight:600;letter-spacing:-.01em}
 .l14{font-size:14px;line-height:20px}.l14s{font-size:14px;line-height:20px;font-weight:500}

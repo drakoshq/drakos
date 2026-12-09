@@ -55,13 +55,16 @@ export function AppearanceProvider({ store, initial, children }: { store: PrefsS
     root.style.colorScheme = scheme;
     root.dataset.scheme = scheme;
     root.style.setProperty("zoom", ZOOM[prefs.textSize]);
+    root.style.setProperty("--zoom", ZOOM[prefs.textSize]);
   }, [theme, scheme, prefs.contrast, prefs.textSize]);
 
   const reported = useRef(false);
   useEffect(() => {
     if (reported.current) return;
     reported.current = true;
-    requestAnimationFrame(() => void store.uiReady().catch(() => {}));
+    // Colours are already applied (layout effect). No animation frame: WebKit pauses
+    // them for hidden windows, and the window is hidden until this call.
+    void store.uiReady().catch(() => {});
   }, [store]);
 
   const latest = useRef(view);

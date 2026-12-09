@@ -83,16 +83,24 @@ fn prefs_set(
     if !prefs::validate(&prefs) {
         return Err("invalid prefs".into());
     }
-    prefs::save(&state.path, &prefs).map_err(|_| "couldn't save".to_string())?;
-    let was = state
+    let old = state
         .prefs
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .start_at_login;
-    if was != prefs.start_at_login {
+        .clone();
+    let mut errors = apply(&app, &prefs);
+    // A changed global shortcut that another app holds: keep the old one working.
+    let (prefs, reverted) = system::revert_taken(&old, prefs, &errors);
+    if !reverted.is_empty() {
+        errors = apply(&app, &prefs);
+        for id in reverted {
+            errors.insert(id, ShortcutError::Taken);
+        }
+    }
+    prefs::save(&state.path, &prefs).map_err(|_| "couldn't save".to_string())?;
+    if old.start_at_login != prefs.start_at_login {
         system::sync_autostart(&app, prefs.start_at_login);
     }
-    let errors = apply(&app, &prefs);
     *state.prefs.lock().unwrap_or_else(|e| e.into_inner()) = prefs;
     *state.errors.lock().unwrap_or_else(|e| e.into_inner()) = errors;
     Ok(state.view())
@@ -169,8 +177,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let path = prefs_path(&handle)?;
-            let first_run = !path.exists();
-            let prefs = prefs::load(&path);
+            let (prefs, first_run) = prefs::load_or_init(&path);
             app.manage(StartState {
                 // Started at sign-in: stay in the tray (only if there is one).
                 hidden: prefs.keep_running && std::env::args().any(|a| a == "--hidden"),
@@ -202,6 +209,18 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("Drakos failed to start");
+        .build(tauri::generate_context!())
+        .expect("Drakos failed to start")
+        .run(on_run_event);
+}
+
+/// macOS: clicking the Dock icon (or relaunching) while the window is hidden
+/// in the menu bar sends Reopen to the running app rather than a second launch.
+fn on_run_event(app: &AppHandle, event: tauri::RunEvent) {
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen { .. } = event {
+        window::summon(app);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, event);
 }

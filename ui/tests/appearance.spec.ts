@@ -104,3 +104,28 @@ test("scheme radios work by keyboard", async ({ page }) => {
   await expect(page.getByRole("radio", { name: "Light" })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("radio", { name: "Light" })).toBeFocused();
 });
+
+for (const size of ["Small", "Large"] as const) {
+  test(`text size ${size} keeps the app inside the window`, async ({ page }) => {
+    await openAppearance(page, "?scheme=dark");
+    await page.getByRole("button", { name: "Default", exact: true }).click();
+    await page.getByRole("menuitem", { name: size }).click();
+    const lock = await page.getByRole("button", { name: /^Lock now/ }).boundingBox();
+    expect(lock!.x + lock!.width).toBeLessThanOrEqual(1440);
+    const fill = await page.evaluate(() => {
+      const hit = (x: number, y: number) => !!document.elementFromPoint(x, y)?.closest(".app");
+      return hit(1435, 895) && hit(5, 895) && hit(1435, 5);
+    });
+    expect(fill).toBe(true);
+  });
+}
+
+test("the window is told the UI is ready even without animation frames", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.requestAnimationFrame = () => 0;
+  });
+  await page.goto("/#/unlock");
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __drakosPrefs: { readyCalls: number } }).__drakosPrefs.readyCalls))
+    .toBe(1);
+});
