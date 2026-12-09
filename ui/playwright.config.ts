@@ -15,10 +15,10 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.002 } },
-  use: { baseURL: "http://localhost:4173", viewport, deviceScaleFactor: 1 },
+  use: { baseURL: "http://localhost:4173", viewport, deviceScaleFactor: 1, colorScheme: "dark" },
   projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"], viewport, deviceScaleFactor: 1 } },
-    { name: "webkit", use: { ...devices["Desktop Safari"], viewport, deviceScaleFactor: 1 } },
+    { name: "chromium", use: { ...devices["Desktop Chrome"], viewport, deviceScaleFactor: 1, colorScheme: "dark" } },
+    { name: "webkit", use: { ...devices["Desktop Safari"], viewport, deviceScaleFactor: 1, colorScheme: "dark" } },
   ],
   webServer: { command: "npm run preview", url: "http://localhost:4173", reuseExistingServer: !process.env.CI },
 });

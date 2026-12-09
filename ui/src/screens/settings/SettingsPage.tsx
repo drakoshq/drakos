@@ -1,43 +1,52 @@
-import type { ReactNode } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useToast } from "../../app/toast";
 import { useAppInfo, useBackend } from "../../backend/context";
 import type { Settings } from "../../backend/types";
 import { Button, IconButton } from "../../components/Button";
 import { Select } from "../../components/Controls";
-import { Icon } from "../../components/Icon";
+import { Icon, type IconName } from "../../components/Icon";
 import { Toggle } from "../../components/Toggle";
 import { labels } from "../../lib/platform";
 import { toHash, type SettingsPage as Page } from "../../lib/routes";
 import { formatAge, formatDay } from "../../lib/time";
 import { NavItem, Shell, SideHeader } from "../../shell/Shell";
+import { Appearance } from "./Appearance";
+import { SetRow } from "./SetRow";
+
+const PAGES: { page: Page; label: string; icon: IconName }[] = [
+  { page: "general", label: "General", icon: "settings" },
+  { page: "security", label: "Security", icon: "lock" },
+  { page: "agents", label: "Agents", icon: "bot" },
+  { page: "appearance", label: "Appearance", icon: "monitor" },
+  { page: "shortcuts", label: "Shortcuts", icon: "keyboard" },
+];
 
 export function SettingsPage({ page }: { page: Page }) {
   const side = (
     <>
       <SideHeader>Settings</SideHeader>
-      <NavItem label="Security" icon="lock" href={toHash({ name: "settings", page: "security" })} active={page === "security"} />
-      <NavItem label="Agents" icon="bot" href={toHash({ name: "settings", page: "agents" })} active={page === "agents"} />
+      {PAGES.map((p) => (
+        <NavItem key={p.page} label={p.label} icon={p.icon} href={toHash({ name: "settings", page: p.page })} active={page === p.page} />
+      ))}
     </>
   );
+  const current = PAGES.find((p) => p.page === page)!;
   return (
-    <Shell crumbs={["Personal", "Settings", page === "security" ? "Security" : "Agents"]} tab="Settings" side={side}>
-      <div style={{ maxWidth: 720 }}>{page === "security" ? <Security /> : <Agents />}</div>
+    <Shell crumbs={["Personal", "Settings", current.label]} tab="Settings" side={side}>
+      {page === "appearance" ? <Appearance /> : <div style={{ maxWidth: 720 }}>{body(page)}</div>}
     </Shell>
   );
 }
 
-function SetRow({ title, sub, children, lead }: { title: string; sub?: string; children: ReactNode; lead?: ReactNode }) {
-  return (
-    <div className="setrow">
-      {lead}
-      <div className="tx">
-        <div className="l14s">{title}</div>
-        {sub && <div className="l13 dim">{sub}</div>}
-      </div>
-      {children}
-    </div>
-  );
+function body(page: Page) {
+  switch (page) {
+    case "security":
+      return <Security />;
+    case "agents":
+      return <Agents />;
+    default:
+      return <h1 className="h24">{PAGES.find((p) => p.page === page)!.label}</h1>;
+  }
 }
 
 function useSettings() {

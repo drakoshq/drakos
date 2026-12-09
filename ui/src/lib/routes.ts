@@ -1,5 +1,5 @@
 export type ActivityFilter = "all" | "needs-you" | "running" | "done";
-export type SettingsPage = "security" | "agents";
+export type SettingsPage = "general" | "security" | "agents" | "appearance" | "shortcuts";
 
 export type Route =
   | { name: "unlock" }
@@ -12,7 +12,7 @@ export type Route =
   | { name: "settings"; page: SettingsPage };
 
 const FILTERS: ActivityFilter[] = ["needs-you", "running", "done"];
-const PAGES: SettingsPage[] = ["security", "agents"];
+const PAGES: SettingsPage[] = ["general", "security", "agents", "appearance", "shortcuts"];
 
 export function parseRoute(hash: string): Route | null {
   if (!hash.startsWith("#/")) return null;
@@ -41,7 +41,7 @@ export function parseRoute(hash: string): Route | null {
     case "task":
       return rest.length === 1 ? { name: "task", taskId: rest[0]! } : null;
     case "settings":
-      if (rest.length === 0) return { name: "settings", page: "security" };
+      if (rest.length === 0) return { name: "settings", page: "general" };
       return rest.length === 1 && PAGES.includes(rest[0] as SettingsPage)
         ? { name: "settings", page: rest[0] as SettingsPage }
         : null;

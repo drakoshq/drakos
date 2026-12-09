@@ -90,7 +90,7 @@ const TAB_ROUTES: Record<Tab, Route> = {
   Secrets: { name: "secrets", project: ["acme", "api"] },
   Logins: { name: "logins" },
   Activity: { name: "activity", filter: "all" },
-  Settings: { name: "settings", page: "security" },
+  Settings: { name: "settings", page: "general" },
 };
 
 function Tabs({ active }: { active: Tab }) {
