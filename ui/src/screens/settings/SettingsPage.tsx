@@ -11,6 +11,7 @@ import { toHash, type SettingsPage as Page } from "../../lib/routes";
 import { formatAge, formatDay } from "../../lib/time";
 import { NavItem, Shell, SideHeader } from "../../shell/Shell";
 import { Appearance } from "./Appearance";
+import { General } from "./General";
 import { SetRow } from "./SetRow";
 import { Shortcuts } from "./Shortcuts";
 
@@ -47,6 +48,8 @@ function body(page: Page) {
       return <Agents />;
     case "shortcuts":
       return <Shortcuts />;
+    case "general":
+      return <General />;
     default:
       return <h1 className="h24">{PAGES.find((p) => p.page === page)!.label}</h1>;
   }

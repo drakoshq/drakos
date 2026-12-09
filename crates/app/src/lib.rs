@@ -3,6 +3,7 @@
 
 mod ipc_handler;
 mod prefs;
+mod system;
 mod window;
 
 use std::collections::BTreeMap;
@@ -62,7 +63,10 @@ fn prefs_path(app: &AppHandle) -> tauri::Result<PathBuf> {
 /// Apply preferences to the OS side of the app; returns shortcut problems.
 fn apply(app: &AppHandle, prefs: &Prefs) -> BTreeMap<ShortcutId, ShortcutError> {
     window::apply_theme(app, prefs);
-    BTreeMap::new()
+    if let Err(e) = system::set_tray(app, prefs.keep_running) {
+        eprintln!("Drakos tray: {e}");
+    }
+    system::apply_globals(app, prefs)
 }
 
 #[tauri::command]
@@ -80,6 +84,14 @@ fn prefs_set(
         return Err("invalid prefs".into());
     }
     prefs::save(&state.path, &prefs).map_err(|_| "couldn't save".to_string())?;
+    let was = state
+        .prefs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .start_at_login;
+    if was != prefs.start_at_login {
+        system::sync_autostart(&app, prefs.start_at_login);
+    }
     let errors = apply(&app, &prefs);
     *state.prefs.lock().unwrap_or_else(|e| e.into_inner()) = prefs;
     *state.errors.lock().unwrap_or_else(|e| e.into_inner()) = errors;
@@ -124,6 +136,29 @@ pub fn run() {
             window::summon(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(system::on_global)
+                .build(),
+        )
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                let state = w.app_handle().state::<PrefsState>();
+                let keep = state
+                    .prefs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .keep_running;
+                if keep {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             prefs_get,
@@ -133,12 +168,20 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            let path = prefs_path(&handle)?;
+            let first_run = !path.exists();
+            let prefs = prefs::load(&path);
             app.manage(StartState {
-                hidden: std::env::args().any(|a| a == "--hidden"),
+                // Started at sign-in: stay in the tray (only if there is one).
+                hidden: prefs.keep_running && std::env::args().any(|a| a == "--hidden"),
                 shown: AtomicBool::new(false),
             });
-            let path = prefs_path(&handle)?;
-            let prefs = prefs::load(&path);
+            app.manage(system::GlobalMap::default());
+            if system::should_enable_autostart(first_run, cfg!(debug_assertions))
+                && prefs.start_at_login
+            {
+                system::sync_autostart(&handle, true);
+            }
             window::prepare(&handle, &prefs);
             let errors = apply(&handle, &prefs);
             app.manage(PrefsState {

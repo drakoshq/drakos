@@ -140,6 +140,7 @@ export interface Backend {
   passwordStrength(password: string): Promise<0 | 1 | 2 | 3 | 4>;
 
   workspace(): Promise<Workspace>;
+  renameVault(name: string): Promise<void>;
   secrets(project: string[], env: EnvName): Promise<SecretsView>;
   secretDetail(project: string[], name: string): Promise<SecretDetail>;
   reveal(project: string[], name: string, env: EnvName): Promise<string>;

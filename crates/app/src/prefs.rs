@@ -88,7 +88,6 @@ impl Default for Prefs {
 /// Why a global shortcut isn't active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-#[allow(dead_code)] // TEMP: built by the global shortcut code (task 6)
 pub enum ShortcutError {
     Taken,
     Wayland,

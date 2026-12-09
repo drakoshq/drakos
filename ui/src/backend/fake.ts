@@ -37,6 +37,7 @@ export class FakeBackend implements Backend {
   private tasks_ = clone(fx.TASKS);
   private taskCounts = { ...fx.TASK_COUNTS };
   private settings_ = clone(fx.SETTINGS);
+  private vaultName = fx.WORKSPACE.vaultName;
   private agents_ = clone(fx.AGENTS);
 
   constructor(opts: { fresh?: boolean; now: Date }) {
@@ -72,7 +73,11 @@ export class FakeBackend implements Backend {
   }
 
   async workspace(): Promise<Workspace> {
-    return { ...fx.WORKSPACE, projects: clone(fx.PROJECTS) };
+    return { ...fx.WORKSPACE, vaultName: this.vaultName, projects: clone(fx.PROJECTS) };
+  }
+
+  async renameVault(name: string) {
+    this.vaultName = name;
   }
 
   private own(project: string[]): SecretRow[] {

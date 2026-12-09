@@ -14,6 +14,7 @@ import { ActivityPage } from "./screens/activity/ActivityPage";
 import { TaskDetail } from "./screens/activity/TaskDetail";
 import { SettingsPage } from "./screens/settings/SettingsPage";
 import { useLastProject } from "./shell/Shell";
+import { usePrefs } from "./prefs/AppearanceProvider";
 
 const home = (): Route => ({ name: "secrets", project: useLastProject().lastProject });
 
@@ -67,6 +68,10 @@ export function App() {
     setSession((s) => s + 1);
     navigate({ name: "unlock" });
   }, [backend, navigate]);
+
+  // The tray's Lock item.
+  const { store } = usePrefs();
+  useEffect(() => store.onEvent("lock", () => vault === "unlocked" && void lock()), [store, lock, vault]);
 
   const state = useMemo<AppState | null>(
     () =>
