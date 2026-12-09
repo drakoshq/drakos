@@ -1,0 +1,8 @@
+{
+  "note": "Drakos unlock-key KAT. Inputs fixed; unlock_key frozen once computed and cross-checked by unlock_key_follows_the_documented_formula.",
+  "password": "orbit velvet lantern crisp",
+  "sk_hex": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "salt": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0",
+  "vault_id": "11223344556677889900aabbccddeeff",
+  "derived_hex": "2e63ab4a17c6b5ba4e247d9447fcbe5cc64d7b656ea301816238965fe036b862"
+}

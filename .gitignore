@@ -40,3 +40,6 @@ Thumbs.db
 
 # Tauri generated files
 /crates/app/gen/
+
+# proptest failure seeds (local only)
+*.proptest-regressions

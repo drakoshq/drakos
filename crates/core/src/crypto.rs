@@ -1,0 +1,317 @@
+//! Drakos's cryptography: the Secret Key, the unlock key, and sealing records.
+//! Only audited or very widely used RustCrypto crates do the work.
+
+use std::fmt;
+use std::time::Duration;
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use hkdf::Hkdf;
+use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+/// Secret Key characters: base32 without 0, 1, I or O.
+const ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const SK_PREFIX: &str = "A3";
+/// 26 characters carry the 128-bit key, 4 more carry a checksum.
+const SK_KEY_CHARS: usize = 26;
+const SK_CHARS: usize = 30;
+const NONCE: usize = 24;
+const TAG: usize = 16;
+const AAD_LABEL: &[u8] = b"drakos/v1";
+
+/// Fill `buf` from the operating system's secure random source.
+pub fn fill_random(buf: &mut [u8]) {
+    getrandom::fill(buf).expect("the OS random source failed");
+}
+
+fn checksum(key: &[u8; 16]) -> u32 {
+    let h = Sha256::digest(key);
+    (u32::from(h[0]) << 12) | (u32::from(h[1]) << 4) | (u32::from(h[2]) >> 4)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CryptoError {
+    #[error("data was changed or doesn't belong here")]
+    Tampered,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KeyFormatError {
+    #[error("that isn't a Secret Key")]
+    Invalid,
+}
+
+/// The 128-bit Secret Key that, with the master password, unlocks a vault.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct SecretKey([u8; 16]);
+
+impl fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl SecretKey {
+    pub fn generate() -> Self {
+        let mut b = [0u8; 16];
+        fill_random(&mut b);
+        SecretKey(b)
+    }
+    pub fn from_bytes(b: [u8; 16]) -> Self {
+        SecretKey(b)
+    }
+    pub fn bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+    /// `A3-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX`.
+    pub fn display(&self) -> String {
+        let n = u128::from_be_bytes(self.0);
+        let mut chars = Vec::with_capacity(SK_CHARS);
+        // 26 × 5 = 130 bits: the top two are always zero.
+        for i in (0..SK_KEY_CHARS).rev() {
+            chars.push(ALPHABET[((n >> (5 * i)) & 31) as usize]);
+        }
+        let c = checksum(&self.0);
+        for i in (0..4).rev() {
+            chars.push(ALPHABET[((c >> (5 * i)) & 31) as usize]);
+        }
+        let mut out = String::from(SK_PREFIX);
+        for group in chars.chunks(6) {
+            out.push('-');
+            out.push_str(std::str::from_utf8(group).unwrap_or_default());
+        }
+        out
+    }
+
+    /// Accepts any case, spaces and dashes. Rejects other characters and a bad checksum.
+    pub fn parse(s: &str) -> Result<Self, KeyFormatError> {
+        let clean: Zeroizing<String> = Zeroizing::new(
+            s.chars()
+                .filter(|c| !c.is_whitespace() && *c != '-')
+                .collect::<String>()
+                .to_ascii_uppercase(),
+        );
+        let body = clean
+            .strip_prefix(SK_PREFIX)
+            .ok_or(KeyFormatError::Invalid)?;
+        if body.len() != SK_CHARS {
+            return Err(KeyFormatError::Invalid);
+        }
+        let mut vals = [0u8; SK_CHARS];
+        for (v, b) in vals.iter_mut().zip(body.bytes()) {
+            *v = ALPHABET
+                .iter()
+                .position(|a| *a == b)
+                .ok_or(KeyFormatError::Invalid)? as u8;
+        }
+        let mut n: u128 = 0;
+        for (i, v) in vals[..SK_KEY_CHARS].iter().enumerate() {
+            if i == 0 && *v > 7 {
+                return Err(KeyFormatError::Invalid); // more than 128 bits
+            }
+            n = (n << 5) | u128::from(*v);
+        }
+        let c = vals[SK_KEY_CHARS..]
+            .iter()
+            .fold(0u32, |c, v| (c << 5) | u32::from(*v));
+        let key = SecretKey(n.to_be_bytes());
+        if checksum(&key.0) != c {
+            return Err(KeyFormatError::Invalid);
+        }
+        Ok(key)
+    }
+}
+
+/// A 256-bit symmetric key, wiped when dropped.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct Key32([u8; 32]);
+
+impl fmt::Debug for Key32 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl Key32 {
+    pub fn random() -> Self {
+        let mut b = [0u8; 32];
+        fill_random(&mut b);
+        Key32(b)
+    }
+    pub fn from_bytes(b: [u8; 32]) -> Self {
+        Key32(b)
+    }
+    pub fn expose(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KdfParams {
+    pub m_kib: u32,
+    pub t: u32,
+    pub p: u32,
+}
+
+impl KdfParams {
+    /// The weakest settings Drakos accepts (above OWASP's minimum).
+    pub const FLOOR: KdfParams = KdfParams {
+        m_kib: 65536,
+        t: 3,
+        p: 1,
+    };
+    pub const START: KdfParams = KdfParams {
+        m_kib: 262_144,
+        t: 3,
+        p: 4,
+    };
+
+    pub fn is_allowed(&self) -> bool {
+        self.m_kib >= Self::FLOOR.m_kib
+            && self.t >= Self::FLOOR.t
+            && (1..=16).contains(&self.p)
+            && self.m_kib <= 4 * 1024 * 1024
+    }
+}
+
+fn argon2id(password: &[u8], salt: &[u8; 16], kdf: KdfParams) -> Zeroizing<[u8; 32]> {
+    let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(32)).expect("KdfParams were checked");
+    let mut out = Zeroizing::new([0u8; 32]);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(password, salt, out.as_mut())
+        .expect("argon2 inputs are fixed-size");
+    out
+}
+
+fn hkdf32(salt: &[u8], ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut out = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(Some(salt), ikm)
+        .expand(info, out.as_mut())
+        .expect("32 bytes is a valid HKDF length");
+    out
+}
+
+/// `HKDF(Argon2id(password) ‖ HKDF(secret key))`: both halves are needed.
+pub fn derive_unlock_key(
+    password: &str,
+    sk: &SecretKey,
+    salt: &[u8; 16],
+    vault_id: &[u8; 16],
+    kdf: KdfParams,
+) -> Key32 {
+    let k_pw = argon2id(password.as_bytes(), salt, kdf);
+    let k_sk = hkdf32(vault_id, &sk.0, b"drakos/secret-key/v1");
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(k_pw.as_ref());
+    ikm[32..].copy_from_slice(k_sk.as_ref());
+    Key32(*hkdf32(vault_id, ikm.as_ref(), b"drakos/unlock/v1"))
+}
+
+/// Start at 256 MiB and halve memory until one derivation fits the budget,
+/// never going below the floor.
+pub fn tune_kdf(budget: Duration) -> KdfParams {
+    let mut kdf = KdfParams::START;
+    loop {
+        let started = std::time::Instant::now();
+        let _ = argon2id(b"drakos tuning", &[0u8; 16], kdf);
+        if started.elapsed() <= budget || kdf.m_kib / 2 < KdfParams::FLOOR.m_kib {
+            return kdf;
+        }
+        kdf.m_kib /= 2;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Keyset = 0,
+    VaultKeys = 1,
+    Record = 2,
+}
+
+fn aad(vault_id: &[u8; 16], row_id: &[u8; 16], version: u64, purpose: Purpose) -> Vec<u8> {
+    let mut a = Vec::with_capacity(AAD_LABEL.len() + 16 + 16 + 8 + 1);
+    a.extend_from_slice(AAD_LABEL);
+    a.extend_from_slice(vault_id);
+    a.extend_from_slice(row_id);
+    a.extend_from_slice(&version.to_be_bytes());
+    a.push(purpose as u8);
+    a
+}
+
+/// XChaCha20-Poly1305 with a random nonce, bound to where the blob lives.
+/// Returns `nonce ‖ ciphertext ‖ tag`.
+pub fn seal(
+    key: &Key32,
+    vault_id: &[u8; 16],
+    row_id: &[u8; 16],
+    version: u64,
+    purpose: Purpose,
+    plaintext: &[u8],
+) -> Vec<u8> {
+    seal_with_nonce(key, vault_id, row_id, version, purpose, plaintext, {
+        let mut n = [0u8; NONCE];
+        fill_random(&mut n);
+        n
+    })
+}
+
+/// `seal` with a caller-chosen nonce: only for known-answer tests of the file format.
+#[doc(hidden)]
+pub fn seal_with_nonce(
+    key: &Key32,
+    vault_id: &[u8; 16],
+    row_id: &[u8; 16],
+    version: u64,
+    purpose: Purpose,
+    plaintext: &[u8],
+    nonce: [u8; NONCE],
+) -> Vec<u8> {
+    let cipher = XChaCha20Poly1305::new_from_slice(&key.0).expect("32-byte key");
+    let ct = cipher
+        .encrypt(
+            (&nonce).into(),
+            Payload {
+                msg: plaintext,
+                aad: &aad(vault_id, row_id, version, purpose),
+            },
+        )
+        .expect("encryption of an in-memory buffer can't fail");
+    let mut out = Vec::with_capacity(NONCE + ct.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    out
+}
+
+pub fn open(
+    key: &Key32,
+    vault_id: &[u8; 16],
+    row_id: &[u8; 16],
+    version: u64,
+    purpose: Purpose,
+    blob: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    if blob.len() < NONCE + TAG {
+        return Err(CryptoError::Tampered);
+    }
+    let (nonce, ct) = blob.split_at(NONCE);
+    let nonce: &[u8; NONCE] = nonce.try_into().map_err(|_| CryptoError::Tampered)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&key.0).expect("32-byte key");
+    cipher
+        .decrypt(
+            nonce.into(),
+            Payload {
+                msg: ct,
+                aad: &aad(vault_id, row_id, version, purpose),
+            },
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| CryptoError::Tampered)
+}
+
+pub fn random_id() -> [u8; 16] {
+    let mut b = [0u8; 16];
+    fill_random(&mut b);
+    b
+}
