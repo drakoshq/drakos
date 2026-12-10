@@ -14,21 +14,42 @@ pub trait KeyStore: Send + Sync {
 }
 
 /// Windows Credential Manager, macOS Keychain, or the Secret Service on Linux.
-pub struct OsKeyStore;
+pub struct OsKeyStore {
+    service: String,
+}
 
-fn entry(vault_id: &str) -> Option<keyring::Entry> {
-    keyring::Entry::new(drakos_core::APP_ID, &format!("secret-key:{vault_id}")).ok()
+impl OsKeyStore {
+    /// Tests use their own service name, so they never touch real entries.
+    pub fn with_service(service: &str) -> Self {
+        OsKeyStore {
+            service: service.to_string(),
+        }
+    }
+
+    fn entry(&self, vault_id: &str) -> Option<keyring::Entry> {
+        keyring::Entry::new(&self.service, &format!("secret-key:{vault_id}")).ok()
+    }
+}
+
+impl Default for OsKeyStore {
+    fn default() -> Self {
+        Self::with_service(drakos_core::APP_ID)
+    }
 }
 
 impl KeyStore for OsKeyStore {
     fn get(&self, vault_id: &str) -> Option<Zeroizing<String>> {
-        entry(vault_id)?.get_password().ok().map(Zeroizing::new)
+        self.entry(vault_id)?
+            .get_password()
+            .ok()
+            .map(Zeroizing::new)
     }
     fn set(&self, vault_id: &str, sk: &str) -> bool {
-        entry(vault_id).is_some_and(|e| e.set_password(sk).is_ok())
+        self.entry(vault_id)
+            .is_some_and(|e| e.set_password(sk).is_ok())
     }
     fn delete(&self, vault_id: &str) {
-        if let Some(e) = entry(vault_id) {
+        if let Some(e) = self.entry(vault_id) {
             let _ = e.delete_credential();
         }
     }
@@ -98,6 +119,9 @@ mod tests {
         let mut b = [0u8; 8];
         getrandom::fill(&mut b).unwrap();
         let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        round_trip(&OsKeyStore, &format!("test-{id}"));
+        round_trip(
+            &OsKeyStore::with_service("drakos-test"),
+            &format!("test-{id}"),
+        );
     }
 }

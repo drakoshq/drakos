@@ -77,6 +77,16 @@ fn test_kdf() -> Option<drakos_core::crypto::KdfParams> {
         .then_some(drakos_core::crypto::KdfParams::FLOOR)
 }
 
+/// The OS keychain. Debug builds may use another service name
+/// (`DRAKOS_KEYCHAIN_SERVICE`) so test runs never touch real entries.
+fn keychain() -> drakos_platform::keychain::OsKeyStore {
+    use drakos_platform::keychain::OsKeyStore;
+    match std::env::var("DRAKOS_KEYCHAIN_SERVICE") {
+        Ok(s) if cfg!(debug_assertions) && !s.is_empty() => OsKeyStore::with_service(&s),
+        _ => OsKeyStore::default(),
+    }
+}
+
 /// Apply preferences to the OS side of the app; returns shortcut problems.
 fn apply(app: &AppHandle, prefs: &Prefs) -> BTreeMap<ShortcutId, ShortcutError> {
     window::apply_theme(app, prefs);
@@ -207,8 +217,10 @@ pub fn run() {
             vault::secret_detail,
             vault::reveal,
             vault::copy_secret,
+            vault::copy_secret_key,
             vault::preview_env,
             vault::add_secrets,
+            vault::add_env,
             vault::set_secret,
             vault::delete_secret,
             vault::restore_version,
@@ -242,7 +254,7 @@ pub fn run() {
             });
             let session = Arc::new(Mutex::new(vault::VaultSession::new(
                 &data_dir(&handle)?,
-                Arc::new(drakos_platform::keychain::OsKeyStore),
+                Arc::new(keychain()),
                 test_kdf(),
             )));
             app.manage(vault::SessionState(Arc::clone(&session)));

@@ -1,5 +1,5 @@
-// The UI's only bridge to the app. Step 0 uses FakeBackend; step 1 adds a
-// Tauri-command implementation of this same interface.
+// The UI's only bridge to the app: TauriBackend in the desktop app (the real
+// vault), FakeBackend in the browser build and the screen tests.
 
 export type EnvName = "Development" | "Staging" | "Production";
 export const ENVS: EnvName[] = ["Development", "Staging", "Production"];
@@ -35,12 +35,21 @@ export interface SecretsView {
   missing: Record<EnvName, number>;
 }
 
+/** A stored version a history row stands for, so it can be restored. */
+export interface VersionRef {
+  env: EnvName;
+  index: number;
+  /** The environment's value right now. */
+  current: boolean;
+}
+
 export interface HistoryEntry {
   kind: "rotated" | "edited" | "captured" | "added";
   by: Actor;
   envs: EnvName[];
   site?: string;
   at: string;
+  versions?: VersionRef[];
 }
 
 export interface SecretDetail {
@@ -132,21 +141,47 @@ export interface SearchIndex {
   logins: { id: string; title: string; host: string; username: string }[];
 }
 
+export type UnlockResult = { ok: true } | { ok: false; error: "wrong-password" | "bad-secret-key" };
+export type Saved = "saved" | "cancelled";
+
+/** Methods reject with an Error whose message is a few words for the user ("Name taken"). */
 export interface Backend {
   vaultState(): Promise<VaultState>;
+  /** Locked, and this device's keychain doesn't hold the Secret Key. */
+  needsSecretKey(): Promise<boolean>;
   createVault(password: string): Promise<{ secretKey: string }>;
-  unlock(password: string): Promise<{ ok: true } | { ok: false; error: "wrong-password" }>;
+  unlock(password: string, secretKey?: string): Promise<UnlockResult>;
   lock(): Promise<void>;
+  /** The user is active: postpones auto-lock. */
+  touch(): Promise<void>;
   passwordStrength(password: string): Promise<0 | 1 | 2 | 3 | 4>;
+  copySecretKey(): Promise<{ clearsInSeconds: number }>;
+  saveEmergencyKit(): Promise<Saved>;
 
   workspace(): Promise<Workspace>;
   renameVault(name: string): Promise<void>;
+  vaultInfo(): Promise<{ path: string }>;
+  showVaultFile(): Promise<void>;
+  exportBackup(): Promise<Saved>;
+
+  createProject(parent: string[] | null, name: string): Promise<void>;
+  renameProject(path: string[], name: string): Promise<void>;
+  /** Deletes its secrets too. Refuses while it has subfolders. */
+  deleteProject(path: string[]): Promise<void>;
+
   secrets(project: string[], env: EnvName): Promise<SecretsView>;
   secretDetail(project: string[], name: string): Promise<SecretDetail>;
   reveal(project: string[], name: string, env: EnvName): Promise<string>;
   copySecret(project: string[], name: string, env: EnvName): Promise<{ clearsInSeconds: number }>;
   previewEnv(text: string, project: string[], env: EnvName): Promise<EnvPreview>;
   addSecrets(project: string[], env: EnvName, entries: { name: string; value: string }[]): Promise<void>;
+  /** Paste .env: parsed by the app, all or nothing. Returns how many were added. */
+  addEnv(project: string[], env: EnvName, text: string): Promise<number>;
+  /** Replace one value; the old one stays in history. */
+  setSecret(project: string[], name: string, env: EnvName, value: string): Promise<void>;
+  deleteSecret(project: string[], name: string): Promise<void>;
+  /** Appends a copy of an old version; history is never rewritten. */
+  restoreVersion(project: string[], name: string, env: EnvName, index: number): Promise<void>;
   searchIndex(): Promise<SearchIndex>;
 
   logins(): Promise<LoginsView>;

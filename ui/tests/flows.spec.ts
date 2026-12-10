@@ -85,13 +85,13 @@ test("lock returns to unlock", async ({ page }) => {
   await expect(page).toHaveURL(/#\/unlock$/);
 });
 
-test("platform labels", async ({ page }) => {
-  await page.goto("/#/unlock");
-  await expect(page.getByRole("button", { name: "Use Windows Hello" })).toBeVisible();
-  await page.goto("/?platform=macos#/unlock");
-  await expect(page.getByRole("button", { name: "Use Touch ID" })).toBeVisible();
-  await page.goto("/?platform=linux#/unlock");
-  await expect(page.getByRole("button", { name: /Use (Touch ID|Windows Hello)/ })).toHaveCount(0);
+// Biometric unlock arrives with release prep: no button on any system until then.
+test("no biometric unlock button yet", async ({ page }) => {
+  for (const platform of ["windows", "macos", "linux"]) {
+    await page.goto(`/?platform=${platform}#/unlock`);
+    await expect(page.getByLabel("Master password")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Use (Touch ID|Windows Hello)/ })).toHaveCount(0);
+  }
 });
 
 test("mac top bar leaves room for the window buttons", async ({ page }) => {

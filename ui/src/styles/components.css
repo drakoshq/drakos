@@ -160,3 +160,12 @@ main{overflow-y:auto}
 .keys{display:inline-flex;align-items:center;min-height:20px;padding:0 4px;border-radius:6px}.keys:hover{background:var(--hover)}
 .input.recording{height:28px;width:150px;font-size:13px;border-color:var(--acc);box-shadow:0 0 0 1px var(--acc),0 0 0 4px var(--ring);color:var(--dim);caret-color:transparent}
 .input.recording::placeholder{color:var(--dim)}
+/* Row actions that appear on hover or focus (sidebar projects, history rows). */
+.ni{position:relative}
+.ni .niact{position:absolute;right:4px;top:50%;transform:translateY(-50%);opacity:0}
+.ni:hover .niact,.ni:focus-within .niact,.ni .niact:has([aria-expanded=true]){opacity:1}
+.ni:has(.niact [aria-expanded=true]){z-index:5}
+.ni.hasact:hover .n,.ni.hasact:focus-within .n{visibility:hidden}
+.hist{position:relative}
+.hist .hact{position:absolute;right:0;top:6px;opacity:0;background:var(--side)}
+.hist:hover .hact,.hist:focus-within .hact{opacity:1}

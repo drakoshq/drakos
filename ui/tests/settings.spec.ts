@@ -8,9 +8,10 @@ test("12 security", async ({ page }, info) => {
   await expect(page).toHaveURL(/#\/settings\/general$/);
   await page.getByRole("link", { name: "Security" }).click();
   await expect(page).toHaveURL(/#\/settings\/security$/);
-  await expect(page.getByRole("switch", { name: "Windows Hello" })).toBeChecked();
+  // Biometric rows return with release prep, when they work.
+  await expect(page.getByRole("switch", { name: "Windows Hello" })).toHaveCount(0);
   await expect(page.getByRole("switch", { name: "Lock when the PC sleeps" })).toBeChecked();
-  await expect(page.getByRole("switch", { name: "Reveal values" })).not.toBeChecked();
+  await expect(page.getByRole("switch", { name: "Reveal values" })).toHaveCount(0);
   await expect(page.getByText("Changed 7 Dec")).toBeVisible();
   const nav = page.getByRole("complementary", { name: "Navigation" }).getByRole("link");
   await expect(nav).toHaveText(["General", "Security", "Agents", "Appearance", "Shortcuts"]);
@@ -21,11 +22,11 @@ test("12 security", async ({ page }, info) => {
 test("toggles persist for the session", async ({ page }) => {
   await unlock(page);
   await page.goto("/#/settings/security");
-  await page.getByRole("switch", { name: "Reveal values" }).click();
-  await expect(page.getByRole("switch", { name: "Reveal values" })).toBeChecked();
+  await page.getByRole("switch", { name: "Lock when the PC sleeps" }).click();
+  await expect(page.getByRole("switch", { name: "Lock when the PC sleeps" })).not.toBeChecked();
   await page.getByRole("link", { name: "Agents" }).click();
   await page.getByRole("link", { name: "Security" }).click();
-  await expect(page.getByRole("switch", { name: "Reveal values" })).toBeChecked();
+  await expect(page.getByRole("switch", { name: "Lock when the PC sleeps" })).not.toBeChecked();
 });
 
 test("linux hides biometric rows", async ({ page }) => {
@@ -39,8 +40,7 @@ test("linux hides biometric rows", async ({ page }) => {
 test("mac labels", async ({ page }) => {
   await unlock(page, "?platform=macos");
   await page.goto("/?platform=macos#/settings/security");
-  await expect(page.getByRole("switch", { name: "Touch ID" })).toBeVisible();
-  await expect(page.getByText("Ask for Touch ID first")).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Touch ID" })).toHaveCount(0);
   await expect(page.getByRole("switch", { name: "Lock when the Mac sleeps" })).toBeVisible();
 });
 

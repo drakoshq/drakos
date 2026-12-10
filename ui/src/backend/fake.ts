@@ -1,5 +1,5 @@
-// In-memory backend for step 0: the screens, Playwright and the desktop app all
-// run on it until step 1 adds the real vault.
+// In-memory backend: the browser build and the screen tests run on it. The
+// desktop app uses TauriBackend and the real vault.
 
 import * as fx from "./fixtures";
 import {
@@ -8,8 +8,11 @@ import {
   type Backend,
   type EnvName,
   type EnvPreview,
+  type HistoryEntry,
   type LoginDetail,
   type LoginsView,
+  type ProjectNode,
+  type Saved,
   type SearchIndex,
   type SecretDetail,
   type SecretRow,
@@ -17,6 +20,7 @@ import {
   type Settings,
   type TaskDetail,
   type TaskList,
+  type UnlockResult,
   type VaultState,
   type Workspace,
 } from "./types";
@@ -28,6 +32,45 @@ const NAME = /^[A-Z][A-Z0-9_]*$/;
 
 const clone = <T>(v: T): T => structuredClone(v);
 const key = (project: string[]) => project.join("/");
+const normKey = (k: string) => k.toUpperCase().replace(/[\s-]/g, "");
+const KEY_FORMAT = /^A3[23456789A-HJ-NP-Z]{30}$/;
+export const FAKE_VAULT_PATH = "~/Drakos/vault.drakos";
+
+/** Value on a `.env` line, as the fake understands it (no quotes or comments). */
+export function valueOnLine(text: string, line: number): string {
+  const raw = (text.split(/\r?\n/)[line - 1] ?? "").trim().replace(/^export\s+/, "");
+  return raw.slice(raw.indexOf("=") + 1).trim();
+}
+
+/** Attach version refs to newest-first history: index counts per environment. */
+function withVersions(history: HistoryEntry[]): HistoryEntry[] {
+  const totals = Object.fromEntries(ENVS.map((e) => [e, history.filter((h) => h.envs.includes(e)).length])) as Record<EnvName, number>;
+  const seen = Object.fromEntries(ENVS.map((e) => [e, 0])) as Record<EnvName, number>;
+  return history.map((h) => ({
+    ...h,
+    versions: h.envs.map((env) => {
+      const index = totals[env] - 1 - seen[env]++;
+      return { env, index, current: index === totals[env] - 1 };
+    }),
+  }));
+}
+
+function findNode(nodes: ProjectNode[], path: string[]): ProjectNode | undefined {
+  let level = nodes;
+  let found: ProjectNode | undefined;
+  for (const seg of path) {
+    found = level.find((n) => n.name === seg);
+    if (!found) return undefined;
+    level = found.children;
+  }
+  return found;
+}
+
+function checkProjectName(name: string): string {
+  const n = name.trim();
+  if (!n || n.length > 64 || n.includes("/")) throw new Error("Use 1–64 characters, no /");
+  return n;
+}
 
 export class FakeBackend implements Backend {
   private state: VaultState;
@@ -39,14 +82,24 @@ export class FakeBackend implements Backend {
   private settings_ = clone(fx.SETTINGS);
   private vaultName = fx.WORKSPACE.vaultName;
   private agents_ = clone(fx.AGENTS);
+  private projects_: ProjectNode[];
+  private history_ = clone(fx.HISTORY);
+  private needsKey: boolean;
 
-  constructor(opts: { fresh?: boolean; now: Date }) {
+  constructor(opts: { fresh?: boolean; needsSecretKey?: boolean; empty?: boolean; now: Date }) {
     this.state = opts.fresh ? "none" : "locked";
     this.now = opts.now;
+    this.needsKey = !!opts.needsSecretKey;
+    this.projects_ = opts.empty ? [] : clone(fx.PROJECTS);
+    if (opts.empty) this.secretsByPath = {};
   }
 
   async vaultState() {
     return this.state;
+  }
+
+  async needsSecretKey() {
+    return this.state === "locked" && this.needsKey;
   }
 
   async createVault(_password: string) {
@@ -54,14 +107,79 @@ export class FakeBackend implements Backend {
     return { secretKey: FAKE_SECRET_KEY };
   }
 
-  async unlock(password: string) {
-    if (password !== FAKE_PASSWORD) return { ok: false as const, error: "wrong-password" as const };
+  async unlock(password: string, secretKey?: string): Promise<UnlockResult> {
+    const typed = secretKey?.trim();
+    if (typed) {
+      if (!KEY_FORMAT.test(normKey(typed)) || normKey(typed) !== normKey(FAKE_SECRET_KEY)) return { ok: false, error: "bad-secret-key" };
+    } else if (this.needsKey) {
+      return { ok: false, error: "bad-secret-key" };
+    }
+    if (password !== FAKE_PASSWORD) return { ok: false, error: "wrong-password" };
     this.state = "unlocked";
-    return { ok: true as const };
+    this.needsKey = false;
+    return { ok: true };
   }
 
   async lock() {
     this.state = "locked";
+  }
+
+  async touch() {}
+
+  async copySecretKey() {
+    return { clearsInSeconds: this.settings_.clipboardClearSeconds };
+  }
+
+  async saveEmergencyKit(): Promise<Saved> {
+    return "saved";
+  }
+
+  async vaultInfo() {
+    return { path: FAKE_VAULT_PATH };
+  }
+
+  async showVaultFile() {}
+
+  async exportBackup(): Promise<Saved> {
+    return "saved";
+  }
+
+  async createProject(parent: string[] | null, name: string) {
+    const n = checkProjectName(name);
+    if (parent && parent.length > 1) throw new Error("Subfolders can't have subfolders");
+    const siblings = parent ? findNode(this.projects_, parent)?.children : this.projects_;
+    if (!siblings) throw new Error("Not found");
+    if (siblings.some((s) => s.name.toLowerCase() === n.toLowerCase())) throw new Error("Name taken");
+    siblings.push({ name: n, count: 0, children: [] });
+    siblings.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    this.secretsByPath[key([...(parent ?? []), n])] = [];
+  }
+
+  async renameProject(path: string[], name: string) {
+    const n = checkProjectName(name);
+    const node = findNode(this.projects_, path);
+    if (!node) throw new Error("Not found");
+    const siblings = path.length > 1 ? findNode(this.projects_, path.slice(0, -1))!.children : this.projects_;
+    if (siblings.some((s) => s !== node && s.name.toLowerCase() === n.toLowerCase())) throw new Error("Name taken");
+    const from = key(path);
+    const to = key([...path.slice(0, -1), n]);
+    for (const k of Object.keys(this.secretsByPath)) {
+      if (k === from || k.startsWith(`${from}/`)) {
+        const rows = this.secretsByPath[k]!;
+        delete this.secretsByPath[k];
+        this.secretsByPath[to + k.slice(from.length)] = rows;
+      }
+    }
+    node.name = n;
+  }
+
+  async deleteProject(path: string[]) {
+    const node = findNode(this.projects_, path);
+    if (!node) throw new Error("Not found");
+    if (node.children.length) throw new Error("Delete its subfolders first");
+    const siblings = path.length > 1 ? findNode(this.projects_, path.slice(0, -1))!.children : this.projects_;
+    siblings.splice(siblings.indexOf(node), 1);
+    delete this.secretsByPath[key(path)];
   }
 
   async passwordStrength(password: string): Promise<0 | 1 | 2 | 3 | 4> {
@@ -73,7 +191,7 @@ export class FakeBackend implements Backend {
   }
 
   async workspace(): Promise<Workspace> {
-    return { ...fx.WORKSPACE, vaultName: this.vaultName, projects: clone(fx.PROJECTS) };
+    return { ...fx.WORKSPACE, vaultName: this.vaultName, projects: clone(this.projects_) };
   }
 
   async renameVault(name: string) {
@@ -108,8 +226,50 @@ export class FakeBackend implements Backend {
       path: project,
       set: row.set,
       lastUsedAt: fx.LAST_USED[id] ?? null,
-      history: clone(fx.HISTORY[id]) ?? [{ kind: "added", by: row.by, envs: ENVS.filter((e) => row.set[e]), at: row.updatedAt }],
+      history: withVersions(this.history(project, name, row)),
     };
+  }
+
+  private history(project: string[], name: string, row: SecretRow): HistoryEntry[] {
+    const id = `${key(project)}:${name}`;
+    return (this.history_[id] ??= [{ kind: "added", by: row.by, envs: ENVS.filter((e) => row.set[e]), at: row.updatedAt }]);
+  }
+
+  async setSecret(project: string[], name: string, env: EnvName, _value: string) {
+    const row = this.own(project).find((r) => r.name === name);
+    if (!row) throw new Error("Not found");
+    const history = this.history(project, name, row);
+    const at = this.now.toISOString();
+    history.unshift({ kind: row.set[env] ? "edited" : "added", by: "You", envs: [env], at });
+    row.set[env] = true;
+    row.by = "You";
+    row.updatedAt = at;
+  }
+
+  async deleteSecret(project: string[], name: string) {
+    const rows = this.own(project);
+    const i = rows.findIndex((r) => r.name === name);
+    if (i < 0) throw new Error("Not found");
+    rows.splice(i, 1);
+  }
+
+  async restoreVersion(project: string[], name: string, env: EnvName, index: number) {
+    const row = this.own(project).find((r) => r.name === name);
+    if (!row) throw new Error("Not found");
+    const count = this.history(project, name, row).filter((h) => h.envs.includes(env)).length;
+    if (index < 0 || index >= count) throw new Error("Not found");
+    const at = this.now.toISOString();
+    this.history(project, name, row).unshift({ kind: "edited", by: "You", envs: [env], at });
+    row.by = "You";
+    row.updatedAt = at;
+  }
+
+  async addEnv(project: string[], env: EnvName, text: string) {
+    const preview = await this.previewEnv(text, project, env);
+    if (preview.errors.length) throw new Error("Fix the lines with errors first");
+    if (!preview.entries.length) throw new Error("No value");
+    await this.addSecrets(project, env, preview.entries.map((e) => ({ name: e.name, value: valueOnLine(text, e.line) })));
+    return preview.entries.length;
   }
 
   async reveal(_project: string[], name: string, env: EnvName) {

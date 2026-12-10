@@ -1,12 +1,16 @@
 import { useState } from "react";
 import { useApp } from "../app/AppContext";
 import { useToast } from "../app/toast";
+import { useBackend } from "../backend/context";
+import { useLastProject } from "../shell/Shell";
 import { Button, IconButton } from "../components/Button";
 import { Checkbox } from "../components/Checkbox";
 import { Center } from "./Unlock";
 
 export function EmergencyKit() {
   const { secretKey, navigate } = useApp();
+  const backend = useBackend();
+  const { lastProject } = useLastProject();
   const toast = useToast();
   const [saved, setSaved] = useState(false);
   const groups = (secretKey ?? "").split("-");
@@ -28,9 +32,24 @@ export function EmergencyKit() {
           {shown}
           <span className="mask">{hidden}</span>
         </span>
-        <IconButton small icon="copy" label="Copy Secret Key" onClick={() => toast("Copied Secret Key")} />
+        <IconButton
+          small
+          icon="copy"
+          label="Copy Secret Key"
+          onClick={async () => {
+            const { clearsInSeconds } = await backend.copySecretKey();
+            toast("Copied Secret Key", `· clears in ${clearsInSeconds}s`);
+          }}
+        />
       </div>
-      <Button full icon="download" style={{ marginTop: 16 }} onClick={() => toast("Saved Emergency Kit")}>
+      <Button
+        full
+        icon="download"
+        style={{ marginTop: 16 }}
+        onClick={async () => {
+          if ((await backend.saveEmergencyKit()) === "saved") toast("Saved Emergency Kit");
+        }}
+      >
         Download Emergency Kit
       </Button>
       <div style={{ marginTop: 20 }}>
@@ -41,7 +60,7 @@ export function EmergencyKit() {
         full
         disabled={!saved}
         style={{ marginTop: 20 }}
-        onClick={() => navigate({ name: "secrets", project: ["acme", "api"] })}
+        onClick={() => navigate({ name: "secrets", project: lastProject })}
       >
         Open vault
       </Button>

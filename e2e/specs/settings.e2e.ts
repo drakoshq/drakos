@@ -2,23 +2,14 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { $, $$, browser, expect } from "@wdio/globals";
+import { $, browser, expect } from "@wdio/globals";
 import { cliPath } from "../wdio.conf";
+import { enterVault, freshVault } from "../support/vault";
 
-const PASSWORD = "orbit-velvet-lantern-crisp";
 const win = process.platform === "win32";
 
-/** Fresh app session: the fake vault starts empty, so walk through creation. */
-async function openVault() {
-  await expect($("h1=Create a master password")).toBeDisplayed();
-  const [password, confirm] = await $$("input");
-  await password!.setValue(PASSWORD);
-  await confirm!.setValue(PASSWORD);
-  await $("button=Continue").click();
-  await $('button[role="checkbox"]').click();
-  await $("button=Open vault").click();
-  await expect($("td=RESEND_API_KEY")).toBeDisplayed();
-}
+/** Create the vault the first time, unlock it after a restart. */
+const openVault = enterVault;
 
 async function settings(page: "General" | "Appearance") {
   await $("a=Settings").click();
@@ -70,6 +61,10 @@ function autostartEntry(): boolean {
 }
 
 describe("Settings in the real app", () => {
+  before(async () => {
+    await freshVault();
+  });
+
   it("light scheme survives a restart", async () => {
     await openVault();
     await settings("Appearance");
@@ -77,7 +72,7 @@ describe("Settings in the real app", () => {
     await expectBg("#ffffff");
     await savedScheme("light");
     await browser.reloadSession();
-    await expect($("h1=Create a master password")).toBeDisplayed();
+    await expect($("label=Master password")).toBeDisplayed();
     await expectBg("#ffffff");
     await openVault();
     await settings("Appearance");

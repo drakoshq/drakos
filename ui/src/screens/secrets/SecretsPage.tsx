@@ -11,23 +11,41 @@ import { toHash } from "../../lib/routes";
 import { formatAge } from "../../lib/time";
 import { NavItem, Shell, SideHeader, useLastProject } from "../../shell/Shell";
 import { AddSecretsDialog, type AddMode } from "./AddSecretsDialog";
+import { ConfirmDialog, NameDialog } from "./ProjectDialog";
 import { SecretPanel } from "./SecretPanel";
+
+/** Every project path in the tree, parents before children. */
+function paths(nodes: ProjectNode[], parent: string[] = []): string[][] {
+  return nodes.flatMap((n) => [[...parent, n.name], ...paths(n.children, [...parent, n.name])]);
+}
 
 export function SecretsPage({ project }: { project: string[] }) {
   const backend = useBackend();
   const { remember } = useLastProject();
-  const { pendingSecret, clearPendingSecret, pendingAdd, clearPendingAdd } = useApp();
+  const { pendingSecret, clearPendingSecret, pendingAdd, clearPendingAdd, navigate } = useApp();
   const [env, setEnv] = useState<EnvName>("Production");
   const [selected, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ mode: AddMode; env: EnvName; name?: string } | null>(null);
+  const [creating, setCreating] = useState(false);
   const key = project.join("/");
-  const view = useData(() => backend.secrets(project, env), [key, env]);
+  // Tagged with the path it was loaded for: right after creating or renaming a
+  // project, the list still in hand is the old one and mustn't redirect away.
+  const loaded = useData(() => backend.workspace().then((w) => ({ w, key })), [key]);
+  const fresh = loaded?.key === key;
+  const all = loaded ? paths(loaded.w.projects) : null;
+  const exists = !!all?.some((p) => p.join("/") === key);
+  // A project that isn't there (deleted, renamed, or a fresh vault): no request.
+  const view = useData(() => (exists ? backend.secrets(project, env) : Promise.resolve(null)), [key, env, exists]);
 
   useEffect(() => {
-    remember(project);
+    if (fresh && all && !exists && all.length > 0) navigate({ name: "secrets", project: all[0]! });
+  }, [fresh, all, exists, navigate]);
+
+  useEffect(() => {
+    if (exists) remember(project);
     setSelected(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, exists]);
 
   useEffect(() => {
     if (pendingSecret && pendingSecret.path.join("/") === key) {
@@ -43,9 +61,18 @@ export function SecretsPage({ project }: { project: string[] }) {
     }
   }, [pendingAdd, key, env, clearPendingAdd]);
 
-  const title = project[project.length - 1]!;
+  const title = project[project.length - 1] ?? "";
   const empty = view && view.own.length === 0 && view.inherited.secrets.length === 0;
   const open = (mode: AddMode, e: EnvName = env, name?: string) => setAdding({ mode, env: e, name });
+
+  if (fresh && all && all.length === 0) {
+    return (
+      <Shell crumbs={["Personal"]} tab="Secrets" side={<ProjectsSide active="" />}>
+        <NoProjects onCreate={() => setCreating(true)} />
+        {creating && <NewProjectDialog parent={null} onClose={() => setCreating(false)} />}
+      </Shell>
+    );
+  }
 
   return (
     <Shell
@@ -57,6 +84,7 @@ export function SecretsPage({ project }: { project: string[] }) {
           <SecretPanel
             project={project}
             name={selected}
+            env={env}
             onClose={() => setSelected(null)}
             onSet={(e) => open("one", e, selected)}
           />
@@ -120,11 +148,59 @@ function AddButton({ onPick }: { onPick(mode: AddMode): void }) {
   );
 }
 
+function NewProjectDialog({ parent, onClose }: { parent: string[] | null; onClose(): void }) {
+  const backend = useBackend();
+  const { invalidate, navigate } = useApp();
+  return (
+    <NameDialog
+      title={parent ? "New subfolder" : "New project"}
+      action="Create"
+      onClose={onClose}
+      onSubmit={async (name) => {
+        await backend.createProject(parent, name);
+        invalidate();
+        onClose();
+        navigate({ name: "secrets", project: [...(parent ?? []), name] });
+      }}
+    />
+  );
+}
+
+type ProjectAction = { kind: "new"; parent: string[] | null } | { kind: "rename"; path: string[] } | { kind: "delete"; path: string[] };
+
+function ProjectActions({ path, top, onPick }: { path: string[]; top: boolean; onPick(a: ProjectAction): void }) {
+  const [open, setOpen] = useState(false);
+  const name = path[path.length - 1]!;
+  return (
+    <span style={{ position: "relative" }}>
+      <IconButton small icon="more" label={`${name} actions`} aria-expanded={open} onClick={() => setOpen(!open)} />
+      {open && (
+        <Menu
+          label={`${name} actions`}
+          style={{ width: 180, top: 28, right: 0 }}
+          onClose={() => setOpen(false)}
+          items={[
+            ...(top ? [{ label: "New subfolder", icon: "plus" as const, onSelect: () => onPick({ kind: "new", parent: path }) }] : []),
+            { label: "Rename", icon: "pen" as const, onSelect: () => onPick({ kind: "rename", path }) },
+            { label: "Delete", icon: "trash" as const, onSelect: () => onPick({ kind: "delete", path }) },
+          ]}
+        />
+      )}
+    </span>
+  );
+}
+
 function ProjectsSide({ active }: { active: string }) {
   const backend = useBackend();
   const toast = useToast();
+  const { invalidate, navigate } = useApp();
   const ws = useData(() => backend.workspace(), []);
   const [open, setOpen] = useState<Record<string, boolean>>({ acme: true });
+  const [action, setAction] = useState<ProjectAction | null>(null);
+  const pick = (a: ProjectAction) => {
+    if (a.kind === "new" && a.parent) setOpen((o) => ({ ...o, [a.parent!.join("/")]: true }));
+    setAction(a);
+  };
   const rows: React.ReactNode[] = [];
   const walk = (nodes: ProjectNode[], parent: string[]) => {
     for (const n of nodes) {
@@ -142,6 +218,7 @@ function ProjectsSide({ active }: { active: string }) {
           icon={top ? "folder" : undefined}
           sub={!top}
           chev={top ? (n.children.length ? { open: isOpen, onToggle: () => setOpen({ ...open, [id]: !isOpen }) } : null) : undefined}
+          actions={<ProjectActions path={path} top={top} onPick={pick} />}
         />,
       );
       if (n.children.length && isOpen) walk(n.children, path);
@@ -150,8 +227,47 @@ function ProjectsSide({ active }: { active: string }) {
   if (ws) walk(ws.projects, []);
   return (
     <>
-      <SideHeader action={<IconButton small icon="plus" label="New project" onClick={() => toast("Not in this build")} />}>Projects</SideHeader>
+      <SideHeader action={<IconButton small icon="plus" label="New project" onClick={() => pick({ kind: "new", parent: null })} />}>Projects</SideHeader>
       {rows}
+      {action?.kind === "new" && <NewProjectDialog parent={action.parent} onClose={() => setAction(null)} />}
+      {action?.kind === "rename" && (
+        <NameDialog
+          title="Rename project"
+          action="Rename"
+          initial={action.path[action.path.length - 1]}
+          onClose={() => setAction(null)}
+          onSubmit={async (name) => {
+            const from = action.path;
+            await backend.renameProject(from, name);
+            setAction(null);
+            invalidate();
+            const was = from.join("/");
+            if (active === was || active.startsWith(`${was}/`)) {
+              navigate({ name: "secrets", project: [...from.slice(0, -1), name, ...active.split("/").slice(from.length)] });
+            }
+          }}
+        />
+      )}
+      {action?.kind === "delete" && (
+        <ConfirmDialog
+          title={`Delete ${action.path[action.path.length - 1]}?`}
+          body="Its secrets are deleted too."
+          action="Delete"
+          onClose={() => setAction(null)}
+          onConfirm={async () => {
+            const path = action.path;
+            setAction(null);
+            try {
+              await backend.deleteProject(path);
+            } catch (e) {
+              toast(e instanceof Error ? e.message : "Couldn't delete");
+              return;
+            }
+            invalidate();
+            toast(`Deleted ${path[path.length - 1]}`);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -245,6 +361,23 @@ function Row({ s, env, project, showValue, selected, inherited, onOpen }: { s: S
         </div>
       </td>
     </tr>
+  );
+}
+
+function NoProjects({ onCreate }: { onCreate(): void }) {
+  return (
+    <div className="empty">
+      <div className="ico">
+        <Icon name="folder" size={20} />
+      </div>
+      <h1 className="h16">No projects yet</h1>
+      <div className="l14 muted" style={{ margin: "6px 0 20px" }}>
+        A project holds the secrets for one app or service.
+      </div>
+      <Button variant="primary" icon="plus" onClick={onCreate}>
+        Create a project
+      </Button>
+    </div>
   );
 }
 

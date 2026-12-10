@@ -1,11 +1,9 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useApp, useData } from "../app/AppContext";
-import { useToast } from "../app/toast";
-import { useAppInfo, useBackend } from "../backend/context";
+import { useBackend } from "../backend/context";
 import { Button } from "../components/Button";
 import { Field } from "../components/Field";
 import { Mark } from "../components/Mark";
-import { labels } from "../lib/platform";
 import { formatAge } from "../lib/time";
 
 export function Center({ width, children }: { width: number; children: ReactNode }) {
@@ -19,18 +17,36 @@ export function Center({ width, children }: { width: number; children: ReactNode
 export function Unlock() {
   const backend = useBackend();
   const { unlocked } = useApp();
-  const toast = useToast();
-  const info = useAppInfo();
   const ws = useData(() => backend.workspace(), []);
   const [password, setPassword] = useState("");
+  const [secretKey, setSecretKey] = useState("");
+  // This device's keychain has no Secret Key: ask for it (Emergency Kit).
+  const [needsKey, setNeedsKey] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const biometric = labels(info.platform).biometric;
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    void backend.needsSecretKey().then(setNeedsKey);
+  }, [backend]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    const result = await backend.unlock(password);
-    if (result.ok) unlocked();
-    else setError("Wrong password");
+    if (busy) return;
+    setBusy(true);
+    let result;
+    try {
+      result = await backend.unlock(password, needsKey ? secretKey : undefined);
+    } catch (err) {
+      return setError(err instanceof Error ? err.message : "Couldn't unlock");
+    } finally {
+      setBusy(false);
+    }
+    if (result.ok) return unlocked();
+    if (result.error === "bad-secret-key") {
+      setNeedsKey(true);
+      setKeyError("Wrong Secret Key");
+    } else setError("Wrong password");
   }
 
   return (
@@ -56,14 +72,22 @@ export function Unlock() {
           secret
           autoFocus
         />
-        <Button type="submit" variant="primary" full style={{ marginTop: 20 }}>
+        {needsKey && (
+          <Field
+            label="Secret Key"
+            labelStyle={{ marginTop: 14 }}
+            value={secretKey}
+            onChange={(v) => {
+              setSecretKey(v);
+              setKeyError(null);
+            }}
+            error={keyError}
+            placeholder="A3-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX"
+          />
+        )}
+        <Button type="submit" variant="primary" full style={{ marginTop: 20 }} disabled={busy}>
           Unlock
         </Button>
-        {biometric && (
-          <Button variant="ghost" full icon="finger" style={{ marginTop: 8 }} onClick={() => toast("Not in this build")}>
-            {`Use ${biometric}`}
-          </Button>
-        )}
       </form>
     </Center>
   );

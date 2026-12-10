@@ -49,6 +49,8 @@ pub enum ModelError {
     Repeated,
     #[error("Not allowed")]
     BadSetting,
+    #[error("Fix the lines with errors first")]
+    EnvErrors,
 }
 
 // ---- Shared vocabulary --------------------------------------------------
@@ -165,6 +167,15 @@ pub struct SecretsView {
     pub missing: EnvCounts,
 }
 
+/// Which stored version a history row is, so the UI can restore it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct VersionRef {
+    pub env: Env,
+    pub index: usize,
+    /// The environment's value right now.
+    pub current: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HistoryEntry {
     pub kind: Kind,
@@ -173,6 +184,7 @@ pub struct HistoryEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
     pub at: String,
+    pub versions: Vec<VersionRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -802,7 +814,13 @@ impl Vault {
         // Newest first; within one environment the list order is the truth.
         items.sort_by(|a, b| b.0.at.cmp(&a.0.at).then(b.1.cmp(&a.1)));
         let mut history: Vec<HistoryEntry> = Vec::new();
-        for (v, _, env) in items {
+        for (v, index, env) in items {
+            let current = s.values.get(&env).is_some_and(|all| all.len() == index + 1);
+            let r = VersionRef {
+                env,
+                index,
+                current,
+            };
             match history.last_mut() {
                 Some(h)
                     if h.at == v.at
@@ -813,6 +831,8 @@ impl Vault {
                 {
                     h.envs.push(env);
                     h.envs.sort();
+                    h.versions.push(r);
+                    h.versions.sort_by_key(|r| r.env);
                 }
                 _ => history.push(HistoryEntry {
                     kind: v.kind,
@@ -820,6 +840,7 @@ impl Vault {
                     envs: vec![env],
                     site: v.source.clone(),
                     at: v.at.clone(),
+                    versions: vec![r],
                 }),
             }
         }
@@ -955,6 +976,36 @@ impl Vault {
             }
         }
         Ok(())
+    }
+
+    /// Parse `.env` text here (the one parser) and add every entry, or nothing if
+    /// any line has an error. Returns how many were added.
+    pub fn add_env(
+        &mut self,
+        path: &[String],
+        env: Env,
+        text: &str,
+        by: Actor,
+    ) -> Result<usize, ModelError> {
+        let parsed = dotenv::parse(text);
+        if !parsed.errors.is_empty() {
+            return Err(ModelError::EnvErrors);
+        }
+        if parsed.entries.is_empty() {
+            return Err(ModelError::NoValue);
+        }
+        let n = parsed.entries.len();
+        self.add(
+            path,
+            env,
+            parsed
+                .entries
+                .into_iter()
+                .map(|e| (e.name, e.value))
+                .collect(),
+            by,
+        )?;
+        Ok(n)
     }
 
     fn replace_secret(&mut self, rec: SecretRec) -> Result<(), ModelError> {

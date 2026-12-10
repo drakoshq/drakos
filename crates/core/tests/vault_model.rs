@@ -694,3 +694,81 @@ fn ten_thousand_secrets_view_under_100ms() {
     );
     assert!(elapsed.as_millis() < 100, "view took {elapsed:?}");
 }
+
+#[test]
+fn add_env_uses_the_parsed_values() {
+    let (_t, mut v, _) = new_vault();
+    v.create_project(None, "acme").unwrap();
+    let n = v
+        .add_env(
+            &p("acme"),
+            Env::Staging,
+            "A=\"quoted value\"\nexport B=plain # note\n",
+            Actor::You,
+        )
+        .unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(
+        &*v.value(&p("acme"), "A", Env::Staging).unwrap(),
+        "quoted value"
+    );
+    assert_eq!(&*v.value(&p("acme"), "B", Env::Staging).unwrap(), "plain");
+    // Any line with an error: nothing is added.
+    assert_eq!(
+        v.add_env(&p("acme"), Env::Staging, "C=1\nbad line", Actor::You)
+            .unwrap_err(),
+        ModelError::EnvErrors
+    );
+    assert_eq!(
+        v.value(&p("acme"), "C", Env::Staging).unwrap_err(),
+        ModelError::NotFound
+    );
+    assert_eq!(
+        v.add_env(&p("acme"), Env::Staging, "# only a comment", Actor::You)
+            .unwrap_err(),
+        ModelError::NoValue
+    );
+}
+
+#[test]
+fn history_rows_point_at_versions() {
+    let (_t, mut v, _) = new_vault();
+    v.create_project(None, "acme").unwrap();
+    v.add(
+        &p("acme"),
+        Env::Production,
+        entries(&[("K", "one")]),
+        Actor::You,
+    )
+    .unwrap();
+    v.add(
+        &p("acme"),
+        Env::Production,
+        entries(&[("K", "two")]),
+        Actor::Claude,
+    )
+    .unwrap();
+    let d = v.detail(&p("acme"), "K").unwrap();
+    let refs: Vec<Vec<(Env, usize, bool)>> = d
+        .history
+        .iter()
+        .map(|h| {
+            h.versions
+                .iter()
+                .map(|r| (r.env, r.index, r.current))
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        refs,
+        [
+            vec![(Env::Production, 1, true)],
+            vec![(Env::Production, 0, false)]
+        ]
+    );
+    let json = serde_json::to_value(&d).unwrap();
+    assert_eq!(
+        json["history"][1]["versions"],
+        serde_json::json!([{"env": "Production", "index": 0, "current": false}])
+    );
+}

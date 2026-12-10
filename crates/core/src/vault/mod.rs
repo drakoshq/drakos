@@ -8,6 +8,6 @@ pub mod store;
 pub use model::{
     Actor, Env, EnvCounts, EnvPreview, EnvSet, HistoryEntry, Inherited, Kind, ModelError,
     PreviewEntry, PreviewStatus, ProjectNode, SearchSecret, SecretDetail, SecretRow, SecretsView,
-    Settings, Vault,
+    Settings, Vault, VersionRef,
 };
 pub use store::{Change, Header, Row, RowId, Store, Unlocked, VaultError};

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppContext, type AppState } from "./app/AppContext";
 import { LayerProvider } from "./app/layers";
 import { ToastProvider } from "./app/toast";
@@ -17,6 +17,8 @@ import { useLastProject } from "./shell/Shell";
 import { usePrefs } from "./prefs/AppearanceProvider";
 
 const home = (): Route => ({ name: "secrets", project: useLastProject().lastProject });
+/** Activity postpones auto-lock; tell the app at most this often. */
+const TOUCH_MS = 15_000;
 
 /** Where a requested route actually lands, given the vault state. */
 export function resolve(route: Route | null, vault: VaultState, hasSecretKey: boolean): Route {
@@ -61,17 +63,41 @@ export function App() {
     setHash(next);
   }, []);
 
-  const lock = useCallback(async () => {
-    await backend.lock();
+  // Drop everything on screen: panels, menus and revealed values go with the remount.
+  const lockedUi = useCallback(() => {
     setVault("locked");
     setSecretKey(null);
     setSession((s) => s + 1);
     navigate({ name: "unlock" });
-  }, [backend, navigate]);
+  }, [navigate]);
 
-  // The tray's Lock item.
+  const lock = useCallback(async () => {
+    await backend.lock();
+    lockedUi();
+  }, [backend, lockedUi]);
+
+  // The tray's Lock item, auto-lock and lock on sleep: the app has already locked.
   const { store } = usePrefs();
   useEffect(() => store.onEvent("lock", () => vault === "unlocked" && void lock()), [store, lock, vault]);
+  useEffect(() => store.onEvent("locked", () => vault === "unlocked" && lockedUi()), [store, lockedUi, vault]);
+
+  // Pointer and key activity keeps the vault open (throttled).
+  const lastTouch = useRef(0);
+  useEffect(() => {
+    if (vault !== "unlocked") return;
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - lastTouch.current < TOUCH_MS) return;
+      lastTouch.current = now;
+      void backend.touch().catch(() => {});
+    };
+    window.addEventListener("pointerdown", onActivity, true);
+    window.addEventListener("keydown", onActivity, true);
+    return () => {
+      window.removeEventListener("pointerdown", onActivity, true);
+      window.removeEventListener("keydown", onActivity, true);
+    };
+  }, [backend, vault]);
 
   const state = useMemo<AppState | null>(
     () =>

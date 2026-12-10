@@ -21,11 +21,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use zeroize::Zeroizing;
 
 pub const FILE: &str = "vault.drakos";
+/// The vault's name in plain text, beside the vault, for the lock screen
+/// (General says it's "Shown on the unlock screen"). Nothing else is outside.
+pub const LABEL: &str = "vault.label";
 /// The create screen asks for "Strong" (zxcvbn 3+); the app checks it too.
 pub const MIN_STRENGTH: u8 = 3;
 const WORKSPACE_NAME: &str = "Personal";
-/// Shown on the lock screen before this run has unlocked the vault once: the
-/// real name is inside the encrypted file.
+/// The lock screen's name when the label is missing.
 const LOCKED_NAME: &str = "Drakos";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -106,6 +108,10 @@ pub struct VaultSession {
 
 impl VaultSession {
     pub fn new(dir: &Path, keys: Arc<dyn KeyStore>, kdf: Option<KdfParams>) -> Self {
+        let name_hint = std::fs::read_to_string(dir.join(LABEL))
+            .ok()
+            .map(|s| s.trim().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty());
         VaultSession {
             path: dir.join(FILE),
             keys,
@@ -114,9 +120,23 @@ impl VaultSession {
             fresh_key: None,
             last_active: Instant::now(),
             locked_at: drakos_core::vault::model::now_iso(),
-            name_hint: None,
+            name_hint,
             sleep: SleepDetector::new(),
         }
+    }
+
+    /// Best effort: a missing label only means the lock screen says "Drakos".
+    fn write_label(&self, name: &str) {
+        let _ = std::fs::write(self.path.with_file_name(LABEL), name);
+    }
+
+    pub fn rename(&mut self, name: &str) -> Result<(), SessionError> {
+        let v = self.vault_mut()?;
+        v.rename(name)?;
+        let name = v.name().to_string();
+        self.write_label(&name);
+        self.name_hint = Some(name);
+        Ok(())
     }
 
     pub fn path(&self) -> &Path {
@@ -167,6 +187,7 @@ impl VaultSession {
         let (vault, sk) = Vault::create(&self.path, password, kdf)?;
         let shown = Zeroizing::new(sk.display());
         self.keys.set(&hex(&vault.header().vault_id), &shown);
+        self.write_label(vault.name());
         self.vault = Some(vault);
         self.fresh_key = Some(shown.clone());
         self.last_active = now;
@@ -201,6 +222,7 @@ impl VaultSession {
             self.keys.set(&hex(&vault_id), &sk.display());
         }
         self.name_hint = Some(vault.name().to_string());
+        self.write_label(vault.name());
         self.vault = Some(vault);
         self.last_active = now;
         Ok(())
@@ -265,16 +287,22 @@ impl VaultSession {
         }
     }
 
-    /// The Emergency Kit for the open vault.
-    pub fn kit(&self) -> Result<Zeroizing<Vec<u8>>, SessionError> {
+    /// The open vault's Secret Key: from this run's creation, or the keychain.
+    pub fn secret_key(&self) -> Result<Zeroizing<String>, SessionError> {
         let v = self.vault()?;
-        let key = match &self.fresh_key {
-            Some(k) => k.clone(),
+        match &self.fresh_key {
+            Some(k) => Ok(k.clone()),
             None => self
                 .keys
                 .get(&hex(&v.header().vault_id))
-                .ok_or(SessionError::NoSecretKey)?,
-        };
+                .ok_or(SessionError::NoSecretKey),
+        }
+    }
+
+    /// The Emergency Kit for the open vault.
+    pub fn kit(&self) -> Result<Zeroizing<Vec<u8>>, SessionError> {
+        let key = self.secret_key()?;
+        let v = self.vault()?;
         Ok(crate::kit::pdf(v.name(), v.created_at(), &key))
     }
 }
@@ -426,7 +454,7 @@ pub fn workspace(state: State<'_, SessionState>) -> Workspace {
 
 #[tauri::command]
 pub fn rename_vault(state: State<'_, SessionState>, name: String) -> Res<()> {
-    with(&state, |s| Ok(s.vault_mut()?.rename(&name)?))
+    with(&state, |s| s.rename(&name))
 }
 
 #[derive(Serialize)]
@@ -553,6 +581,23 @@ pub fn copy_secret(
     })
 }
 
+/// The Emergency Kit screen's Copy: kept out of clipboard history, cleared on schedule.
+#[tauri::command]
+pub fn copy_secret_key(state: State<'_, SessionState>, clip: State<'_, ClipState>) -> Res<Copied> {
+    let (key, secs) = with(&state, |s| {
+        Ok((
+            s.secret_key()?,
+            s.vault()?.settings().clipboard_clear_seconds,
+        ))
+    })?;
+    clip.0
+        .copy_secret(&key, Duration::from_secs(u64::from(secs)))
+        .map_err(|_| SessionError::Clipboard.to_string())?;
+    Ok(Copied {
+        clears_in_seconds: secs,
+    })
+}
+
 #[tauri::command]
 pub fn preview_env(
     state: State<'_, SessionState>,
@@ -584,6 +629,20 @@ pub fn add_secrets(
         .collect();
     with(&state, |s| {
         Ok(s.vault_mut()?.add(&project, env, entries, Actor::You)?)
+    })
+}
+
+/// Paste .env: parsed here, all or nothing. Returns how many were added.
+#[tauri::command]
+pub fn add_env(
+    state: State<'_, SessionState>,
+    project: Vec<String>,
+    env: Env,
+    text: String,
+) -> Res<usize> {
+    let text = Zeroizing::new(text);
+    with(&state, |s| {
+        Ok(s.vault_mut()?.add_env(&project, env, &text, Actor::You)?)
     })
 }
 
@@ -878,6 +937,27 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn lock_screen_name_survives_a_restart() {
+        let mut t = session();
+        t.s.create(PW, Instant::now()).unwrap();
+        t.s.rename("Work").unwrap();
+        assert_eq!(
+            t.s.rename(" ").unwrap_err(),
+            SessionError::Model(ModelError::NameNeeded)
+        );
+        t.s.lock();
+        let fresh = VaultSession::new(
+            t.s.path().parent().unwrap(),
+            t.keys.clone(),
+            Some(KdfParams::FLOOR),
+        );
+        assert_eq!(fresh.workspace().vault_name, "Work");
+        // Only the name: never anything from inside the vault.
+        let label = std::fs::read_to_string(t.s.path().with_file_name(LABEL)).unwrap();
+        assert_eq!(label, "Work");
     }
 
     #[test]

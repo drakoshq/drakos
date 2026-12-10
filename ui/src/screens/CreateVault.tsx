@@ -25,15 +25,24 @@ export function CreateVault() {
     };
   }, [backend, password]);
 
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const matches = confirm.length > 0 && confirm === password;
   const ready = strength >= 3 && matches;
   const barColor = strength >= 3 ? "var(--ok)" : "var(--warn)";
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!ready) return;
-    const { secretKey } = await backend.createVault(password);
-    vaultCreated(secretKey);
+    if (!ready || busy) return;
+    setBusy(true);
+    try {
+      const { secretKey } = await backend.createVault(password);
+      vaultCreated(secretKey);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't create the vault");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -69,9 +78,10 @@ export function CreateVault() {
             ) : null
           }
         />
-        <Button type="submit" variant="primary" full disabled={!ready} style={{ marginTop: 24 }}>
+        <Button type="submit" variant="primary" full disabled={!ready || busy} style={{ marginTop: 24 }}>
           Continue
         </Button>
+        {error && <div className="ferr">{error}</div>}
       </form>
     </Center>
   );
