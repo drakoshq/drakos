@@ -16,7 +16,7 @@ import { SecretPanel } from "./SecretPanel";
 export function SecretsPage({ project }: { project: string[] }) {
   const backend = useBackend();
   const { remember } = useLastProject();
-  const { pendingSecret, clearPendingSecret } = useApp();
+  const { pendingSecret, clearPendingSecret, pendingAdd, clearPendingAdd } = useApp();
   const [env, setEnv] = useState<EnvName>("Production");
   const [selected, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ mode: AddMode; env: EnvName; name?: string } | null>(null);
@@ -35,6 +35,13 @@ export function SecretsPage({ project }: { project: string[] }) {
       clearPendingSecret();
     }
   }, [pendingSecret, key, clearPendingSecret]);
+
+  useEffect(() => {
+    if (pendingAdd && pendingAdd.join("/") === key) {
+      setAdding({ mode: "one", env });
+      clearPendingAdd();
+    }
+  }, [pendingAdd, key, env, clearPendingAdd]);
 
   const title = project[project.length - 1]!;
   const empty = view && view.own.length === 0 && view.inherited.secrets.length === 0;

@@ -1,6 +1,7 @@
 // Drives the real built Drakos app through tauri-driver (WebDriver).
 // Windows uses EdgeDriver for WebView2 (pass its path in NATIVE_DRIVER); Linux uses WebKitWebDriver.
 import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -31,6 +32,8 @@ export const config: WebdriverIO.Config = {
   reporters: ["spec"],
   mochaOpts: { ui: "bdd", timeout: 60_000 },
   onPrepare: async () => {
+    // A fresh preferences folder per run; the app (started by tauri-driver) inherits it.
+    process.env.DRAKOS_PREFS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "drakos-e2e-"));
     const args = process.env.NATIVE_DRIVER ? ["--native-driver", process.env.NATIVE_DRIVER] : [];
     driver = spawn(tauriDriver, args, { stdio: [null, process.stdout, process.stderr] });
     await new Promise((r) => setTimeout(r, 1500));

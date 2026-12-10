@@ -12,13 +12,16 @@ test.each([
   ["#/activity/needs-you", { name: "activity", filter: "needs-you" }],
   ["#/task/t-stripe", { name: "task", taskId: "t-stripe" }],
   ["#/settings/agents", { name: "settings", page: "agents" }],
+  ["#/settings/general", { name: "settings", page: "general" }],
+  ["#/settings/appearance", { name: "settings", page: "appearance" }],
+  ["#/settings/shortcuts", { name: "settings", page: "shortcuts" }],
 ])("parses %s", (hash, route) => {
   expect(parseRoute(hash)).toEqual(route);
   expect(toHash(route as Route)).toBe(hash);
 });
 
 test("unknown routes are null", () => {
-  for (const h of ["", "#/", "#/nope", "#/settings/general", "#/activity/bogus", "#/secrets", "#/task"]) {
+  for (const h of ["", "#/", "#/nope", "#/settings/extension", "#/activity/bogus", "#/secrets", "#/task"]) {
     expect(parseRoute(h)).toBeNull();
   }
 });
@@ -32,6 +35,6 @@ test("malformed escapes are null, not a crash", () => {
   expect(parseRoute("#/secrets/%E0%A4%A")).toBeNull();
 });
 
-test("#/settings alone means security", () => {
-  expect(parseRoute("#/settings")).toEqual({ name: "settings", page: "security" });
+test("#/settings alone means general", () => {
+  expect(parseRoute("#/settings")).toEqual({ name: "settings", page: "general" });
 });

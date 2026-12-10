@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window may ask for app info and drag the title bar. Nothing else.",
+  "description": "The main window may ask for app info, read and save preferences, export a theme, report that it has painted, hear the tray and global shortcuts (open-search, lock), and drag the title bar. Nothing else.",
   "windows": ["main"],
-  "permissions": ["allow-app-info", "core:window:allow-start-dragging"]
+  "permissions": ["allow-app-info", "allow-prefs-get", "allow-prefs-set", "allow-ui-ready", "allow-theme-export", "core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-start-dragging"]
 }

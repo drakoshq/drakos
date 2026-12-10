@@ -5,12 +5,15 @@ import { unlock } from "./support/unlock";
 test("12 security", async ({ page }, info) => {
   await unlock(page);
   await page.getByRole("tab", { name: "Settings" }).click();
+  await expect(page).toHaveURL(/#\/settings\/general$/);
+  await page.getByRole("link", { name: "Security" }).click();
   await expect(page).toHaveURL(/#\/settings\/security$/);
   await expect(page.getByRole("switch", { name: "Windows Hello" })).toBeChecked();
   await expect(page.getByRole("switch", { name: "Lock when the PC sleeps" })).toBeChecked();
   await expect(page.getByRole("switch", { name: "Reveal values" })).not.toBeChecked();
   await expect(page.getByText("Changed 7 Dec")).toBeVisible();
-  await expect(page.getByRole("link", { name: "General" })).toHaveCount(0);
+  const nav = page.getByRole("complementary", { name: "Navigation" }).getByRole("link");
+  await expect(nav).toHaveText(["General", "Security", "Agents", "Appearance", "Shortcuts"]);
   await page.mouse.move(0, 0);
   await shot(page, "12-settings-security", info);
 });
@@ -82,8 +85,8 @@ test("auto-lock change updates lock tooltip", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Lock now · auto-locks after 15 min" })).toBeVisible();
 });
 
-test("settings without a page opens security", async ({ page }) => {
+test("settings without a page opens general", async ({ page }) => {
   await unlock(page);
   await page.goto("/#/settings");
-  await expect(page).toHaveURL(/#\/settings\/security$/);
+  await expect(page).toHaveURL(/#\/settings\/general$/);
 });

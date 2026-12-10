@@ -14,6 +14,7 @@ import { ActivityPage } from "./screens/activity/ActivityPage";
 import { TaskDetail } from "./screens/activity/TaskDetail";
 import { SettingsPage } from "./screens/settings/SettingsPage";
 import { useLastProject } from "./shell/Shell";
+import { usePrefs } from "./prefs/AppearanceProvider";
 
 const home = (): Route => ({ name: "secrets", project: useLastProject().lastProject });
 
@@ -35,6 +36,7 @@ export function App() {
   const [session, setSession] = useState(0);
   const [secretKey, setSecretKey] = useState<string | null>(null);
   const [pendingSecret, setPendingSecret] = useState<{ path: string[]; name: string } | null>(null);
+  const [pendingAdd, setPendingAdd] = useState<string[] | null>(null);
 
   useEffect(() => {
     backend.vaultState().then(setVault);
@@ -67,6 +69,10 @@ export function App() {
     navigate({ name: "unlock" });
   }, [backend, navigate]);
 
+  // The tray's Lock item.
+  const { store } = usePrefs();
+  useEffect(() => store.onEvent("lock", () => vault === "unlocked" && void lock()), [store, lock, vault]);
+
   const state = useMemo<AppState | null>(
     () =>
       route && {
@@ -91,8 +97,14 @@ export function App() {
         },
         pendingSecret,
         clearPendingSecret: () => setPendingSecret(null),
+        requestAdd: (path) => {
+          setPendingAdd(path);
+          navigate({ name: "secrets", project: path });
+        },
+        pendingAdd,
+        clearPendingAdd: () => setPendingAdd(null),
       },
-    [route, navigate, lock, version, secretKey, pendingSecret],
+    [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd],
   );
 
   if (!state || !route) return <div className="app" />;
