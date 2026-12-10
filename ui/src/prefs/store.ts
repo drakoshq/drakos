@@ -93,7 +93,10 @@ export class MemoryPrefs implements PrefsStore {
     }
     return this.view();
   }
-  async uiReady() {}
+  readyCalls = 0;
+  async uiReady() {
+    this.readyCalls += 1;
+  }
   async exportTheme(id: string) {
     const t = this.prefs.customThemes.find((c) => `custom:${c.id}` === id || c.id === id);
     if (!t) return "cancelled" as const;
