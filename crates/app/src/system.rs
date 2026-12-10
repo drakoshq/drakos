@@ -157,7 +157,7 @@ pub fn set_tray(app: &AppHandle, on: bool) -> tauri::Result<()> {
         .on_menu_event(|app, e| match e.id().as_ref() {
             "open" => window::summon(app),
             "lock" => {
-                let _ = app.emit("lock", ());
+                crate::vault::lock_and_notify(app);
             }
             "quit" => app.exit(0),
             _ => {}

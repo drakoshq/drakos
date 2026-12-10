@@ -542,6 +542,11 @@ impl Vault {
         &self.meta.1.vault_name
     }
 
+    /// When the vault was created (ISO 8601, UTC).
+    pub fn created_at(&self) -> &str {
+        &self.meta.1.created_at
+    }
+
     pub fn rename(&mut self, name: &str) -> Result<(), ModelError> {
         let name = name.trim();
         if name.is_empty() {

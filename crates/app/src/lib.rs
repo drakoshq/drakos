@@ -2,8 +2,10 @@
 //! through allow-listed Tauri commands.
 
 mod ipc_handler;
+mod kit;
 mod prefs;
 mod system;
+mod vault;
 mod window;
 
 use std::collections::BTreeMap;
@@ -58,6 +60,21 @@ fn prefs_path(app: &AppHandle) -> tauri::Result<PathBuf> {
         None => app.path().app_config_dir()?,
     };
     Ok(dir.join("prefs.json"))
+}
+
+/// `$DRAKOS_DATA_DIR` (tests) or the OS app-data folder.
+fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    match std::env::var_os("DRAKOS_DATA_DIR") {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => app.path().app_data_dir(),
+    }
+}
+
+/// Debug builds may skip Argon2id tuning (`DRAKOS_KDF_FLOOR=1`) so tests create
+/// vaults quickly. Release builds always tune.
+fn test_kdf() -> Option<drakos_core::crypto::KdfParams> {
+    (cfg!(debug_assertions) && std::env::var_os("DRAKOS_KDF_FLOOR").is_some())
+        .then_some(drakos_core::crypto::KdfParams::FLOOR)
 }
 
 /// Apply preferences to the OS side of the app; returns shortcut problems.
@@ -172,7 +189,34 @@ pub fn run() {
             prefs_get,
             prefs_set,
             ui_ready,
-            theme_export
+            theme_export,
+            vault::vault_state,
+            vault::vault_create,
+            vault::vault_unlock,
+            vault::vault_lock,
+            vault::vault_touch,
+            vault::password_strength,
+            vault::workspace,
+            vault::rename_vault,
+            vault::vault_info,
+            vault::show_vault_file,
+            vault::create_project,
+            vault::rename_project,
+            vault::delete_project,
+            vault::secrets,
+            vault::secret_detail,
+            vault::reveal,
+            vault::copy_secret,
+            vault::preview_env,
+            vault::add_secrets,
+            vault::set_secret,
+            vault::delete_secret,
+            vault::restore_version,
+            vault::search_index,
+            vault::settings,
+            vault::update_setting,
+            vault::save_emergency_kit,
+            vault::export_backup
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -196,9 +240,19 @@ pub fn run() {
                 prefs: Mutex::new(prefs),
                 errors: Mutex::new(errors),
             });
+            let session = Arc::new(Mutex::new(vault::VaultSession::new(
+                &data_dir(&handle)?,
+                Arc::new(drakos_platform::keychain::OsKeyStore),
+                test_kdf(),
+            )));
+            app.manage(vault::SessionState(Arc::clone(&session)));
+            app.manage(vault::ClipState(
+                drakos_platform::clipboard::Clipboard::new(),
+            ));
+            vault::start_ticker(handle.clone());
             let endpoint = Endpoint::for_current_user()?;
             tauri::async_runtime::spawn(async move {
-                match serve(endpoint, Arc::new(ipc_handler::AppIpc)).await {
+                match serve(endpoint, Arc::new(ipc_handler::AppIpc { session })).await {
                     Ok(()) => {}
                     Err(ServeError::Insecure) => {
                         eprintln!("Drakos can't start: its folder has unsafe permissions.");
