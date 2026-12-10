@@ -132,6 +132,18 @@ fn unlock_key_follows_the_documented_formula() {
     assert_eq!(got.expose(), &want);
 }
 
+/// "é" typed as one code point (macOS, Windows) or as e + accent (some Linux
+/// input methods) is the same password.
+#[test]
+fn password_is_nfc_normalised() {
+    let sk = SecretKey::from_bytes([5u8; 16]);
+    let composed = crypto::derive_unlock_key("caf\u{e9}", &sk, &[7; 16], &[9; 16], TEST_KDF);
+    let decomposed = crypto::derive_unlock_key("cafe\u{301}", &sk, &[7; 16], &[9; 16], TEST_KDF);
+    let other = crypto::derive_unlock_key("cafe", &sk, &[7; 16], &[9; 16], TEST_KDF);
+    assert_eq!(composed.expose(), decomposed.expose());
+    assert_ne!(composed.expose(), other.expose());
+}
+
 #[test]
 fn secret_key_display_round_trips() {
     let sk = SecretKey::generate();

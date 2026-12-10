@@ -1,0 +1,34 @@
+{
+  "header_columns": [
+    "format",
+    "vault_id",
+    "salt",
+    "kdf_m",
+    "kdf_t",
+    "kdf_p",
+    "account_pk",
+    "inbox_pk",
+    "keyset",
+    "vault_keys",
+    "manifest"
+  ],
+  "header_values": [
+    "1",
+    "a1f178bd92f3c02f6e98b0fb3586fa17",
+    "cfad67f31d15e4d83ab7b1e404dd4c88",
+    "65536",
+    "3",
+    "1",
+    "ce15d9b770fcdf9f66cda79ce0c79379da75a09aa5c17e5f573fe51d2f53b97f",
+    "e0de50469b4a01e5ca700de608cd809a6a4ce5941a766b9ec1eec4817a0dd648",
+    "f9c06a1653a78a27352913f5e264febc87549eeb298363c3e4f20144ac4e8420b50f6fc24d1d5c9d2d304b60d00ae1436e132a42409fd57953f204325b695beb5503a770ab2d4cf1ef5ccf869cc6889057519ad6513a060a0e367bea7e88aa7a7418c4e3cb8e9209",
+    "de6d8c9dbab448dfa595fcfd415058433f630fd67929a904d3d0eef314e908b5edfe345a22db66b65e26fd5a274da0ac524c420db1d90758abfc94f7b30df06756afdd2b460f04a06e4c203ea8993c1201d73e6fda7c80f6e93109dbcd40eac2504e73e0ae882346",
+    "4bec28df78447cc7786812accbf86119c69eb71a37ec3a0630ad5aa55b6b910839328cf21c53032339805e81e681ea1be92111c95e141803fbc54d75cfe0528e"
+  ],
+  "password": "correct horse battery staple",
+  "row_07": [
+    "1",
+    "2849c0eb073205426f8cf6ec30218e04f05c96fd90a6c768768a9582da996eb068b6b69da545f91e7bb4c5f4b282d95f07d0e87c97c9f50000c87ebb4257bcbfe1e03877d7844f1baee7c5c1e7a060"
+  ],
+  "sk_display": "A3-8TPS8T-LW7RHR-TLPKEH-C9MR3V-S22XUW"
+}

@@ -9,6 +9,7 @@ use chacha20poly1305::XChaCha20Poly1305;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Secret Key characters: base32 without 0, 1, I or O.
@@ -24,6 +25,47 @@ const AAD_LABEL: &[u8] = b"drakos/v1";
 /// Fill `buf` from the operating system's secure random source.
 pub fn fill_random(buf: &mut [u8]) {
     getrandom::fill(buf).expect("the OS random source failed");
+}
+
+/// A source of random bytes. The OS source in the app; a seeded one in the
+/// file-format known-answer test.
+pub trait Random: Send {
+    fn fill(&mut self, buf: &mut [u8]);
+}
+
+/// The operating system's secure random source.
+pub struct OsRandom;
+
+impl Random for OsRandom {
+    fn fill(&mut self, buf: &mut [u8]) {
+        fill_random(buf);
+    }
+}
+
+/// Deterministic bytes (SHA-256 of seed and counter). Only for known-answer tests.
+#[doc(hidden)]
+pub struct TestRandom {
+    seed: u64,
+    counter: u64,
+}
+
+impl TestRandom {
+    pub fn new(seed: u64) -> Self {
+        TestRandom { seed, counter: 0 }
+    }
+}
+
+impl Random for TestRandom {
+    fn fill(&mut self, buf: &mut [u8]) {
+        for chunk in buf.chunks_mut(32) {
+            let mut h = Sha256::new();
+            h.update(b"drakos/test-random");
+            h.update(self.seed.to_be_bytes());
+            h.update(self.counter.to_be_bytes());
+            self.counter += 1;
+            chunk.copy_from_slice(&h.finalize()[..chunk.len()]);
+        }
+    }
 }
 
 fn checksum(key: &[u8; 16]) -> u32 {
@@ -55,8 +97,11 @@ impl fmt::Debug for SecretKey {
 
 impl SecretKey {
     pub fn generate() -> Self {
+        Self::generate_with(&mut OsRandom)
+    }
+    pub fn generate_with(rng: &mut dyn Random) -> Self {
         let mut b = [0u8; 16];
-        fill_random(&mut b);
+        rng.fill(&mut b);
         SecretKey(b)
     }
     pub fn from_bytes(b: [u8; 16]) -> Self {
@@ -136,8 +181,11 @@ impl fmt::Debug for Key32 {
 
 impl Key32 {
     pub fn random() -> Self {
+        Self::random_with(&mut OsRandom)
+    }
+    pub fn random_with(rng: &mut dyn Random) -> Self {
         let mut b = [0u8; 32];
-        fill_random(&mut b);
+        rng.fill(&mut b);
         Key32(b)
     }
     pub fn from_bytes(b: [u8; 32]) -> Self {
@@ -194,6 +242,7 @@ fn hkdf32(salt: &[u8], ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
 }
 
 /// `HKDF(Argon2id(password) ‖ HKDF(secret key))`: both halves are needed.
+/// The password is NFC-normalised, so the same text typed on any system matches.
 pub fn derive_unlock_key(
     password: &str,
     sk: &SecretKey,
@@ -201,7 +250,8 @@ pub fn derive_unlock_key(
     vault_id: &[u8; 16],
     kdf: KdfParams,
 ) -> Key32 {
-    let k_pw = argon2id(password.as_bytes(), salt, kdf);
+    let nfc: Zeroizing<String> = Zeroizing::new(password.nfc().collect());
+    let k_pw = argon2id(nfc.as_bytes(), salt, kdf);
     let k_sk = hkdf32(vault_id, &sk.0, b"drakos/secret-key/v1");
     let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(k_pw.as_ref());
@@ -228,6 +278,8 @@ pub enum Purpose {
     Keyset = 0,
     VaultKeys = 1,
     Record = 2,
+    /// The list of rows and their versions, so a replayed or deleted row is caught.
+    Manifest = 3,
 }
 
 fn aad(vault_id: &[u8; 16], row_id: &[u8; 16], version: u64, purpose: Purpose) -> Vec<u8> {
@@ -250,11 +302,30 @@ pub fn seal(
     purpose: Purpose,
     plaintext: &[u8],
 ) -> Vec<u8> {
-    seal_with_nonce(key, vault_id, row_id, version, purpose, plaintext, {
-        let mut n = [0u8; NONCE];
-        fill_random(&mut n);
-        n
-    })
+    seal_with(
+        &mut OsRandom,
+        key,
+        vault_id,
+        row_id,
+        version,
+        purpose,
+        plaintext,
+    )
+}
+
+/// `seal` with the nonce drawn from `rng`.
+pub fn seal_with(
+    rng: &mut dyn Random,
+    key: &Key32,
+    vault_id: &[u8; 16],
+    row_id: &[u8; 16],
+    version: u64,
+    purpose: Purpose,
+    plaintext: &[u8],
+) -> Vec<u8> {
+    let mut n = [0u8; NONCE];
+    rng.fill(&mut n);
+    seal_with_nonce(key, vault_id, row_id, version, purpose, plaintext, n)
 }
 
 /// `seal` with a caller-chosen nonce: only for known-answer tests of the file format.
@@ -311,7 +382,11 @@ pub fn open(
 }
 
 pub fn random_id() -> [u8; 16] {
+    random_id_with(&mut OsRandom)
+}
+
+pub fn random_id_with(rng: &mut dyn Random) -> [u8; 16] {
     let mut b = [0u8; 16];
-    fill_random(&mut b);
+    rng.fill(&mut b);
     b
 }

@@ -3,6 +3,7 @@
 
 pub mod crypto;
 pub mod ipc;
+pub mod vault;
 
 /// The one name every OS-level identifier derives from (app ID, keychain
 /// service, native-messaging host, extension name).
