@@ -126,8 +126,10 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process -FilePath target\debug\drakos-app.exe -PassThru -RedirectStandardError app-err.txt -RedirectStandardOutput app-out.txt
-          Start-Sleep -Seconds 10
-          Write-Host "alive after 10 s: $(-not $p.HasExited)"
+          # A cold debug build can take a while to start on a runner: ask for up to 30 s.
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          do { Start-Sleep -Milliseconds 500; target\debug\drakos.exe status *> $null } until ($LASTEXITCODE -eq 0 -or $p.HasExited -or $sw.Elapsed.TotalSeconds -gt 30)
+          Write-Host "answered after $([int]$sw.Elapsed.TotalSeconds) s; alive: $(-not $p.HasExited)"
           if ($p.HasExited) { Write-Host "exit code: $($p.ExitCode)" }
           target\debug\drakos.exe status
           Write-Host "--- stdout"; Get-Content app-out.txt
