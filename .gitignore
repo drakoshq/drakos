@@ -18,6 +18,8 @@ dist/
 *.p12
 *.pfx
 emergency-kit*.pdf
+# The name the app saves the Emergency Kit under (it holds the Secret Key).
+Drakos Emergency Kit*.pdf
 *.log
 
 # Company material lives outside this repo

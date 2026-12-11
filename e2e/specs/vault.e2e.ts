@@ -53,8 +53,11 @@ describe("The real vault", () => {
 
   it("wrong password says so", async () => {
     await $('button[aria-label^="Lock"]').click();
+    await expect($("label=Master password")).toBeDisplayed();
+    // With the Secret Key typed too (no keychain), either half could be wrong.
+    const typedKey = await $('input[placeholder^="A3-"]').isExisting();
     await unlockWith("orbit-velvet-lantern-crust");
-    await expect($("div=Wrong password")).toBeDisplayed();
+    await expect($(`div=${typedKey ? "Wrong password or Secret Key" : "Wrong password"}`)).toBeDisplayed();
     await unlockWith(PASSWORD);
     await expect($(`td=${NAME}`)).toBeDisplayed();
   });

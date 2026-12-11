@@ -152,15 +152,26 @@ function Agents() {
     <>
       <h1 className="h24">Agents</h1>
       <div className="row gap8 l13 dim" style={{ marginTop: 4 }}>
-        <span className="dot" />
-        MCP ready
+        {view.mcpReady ? (
+          <>
+            <span className="dot" />
+            MCP ready
+          </>
+        ) : (
+          "MCP not available yet"
+        )}
         <Button
           small
           icon="copy"
           style={{ marginLeft: 4 }}
           onClick={async () => {
-            await backend.copySetupCommand();
-            toast("Copied setup command");
+            try {
+              // The backend gives the command; it's on the clipboard before we say so.
+              await navigator.clipboard.writeText(await backend.copySetupCommand());
+              toast("Copied setup command");
+            } catch {
+              toast("Couldn't copy");
+            }
           }}
         >
           Copy setup command

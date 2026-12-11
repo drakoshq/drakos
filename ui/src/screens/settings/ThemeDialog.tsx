@@ -15,6 +15,9 @@ export interface ThemeDraft {
 }
 
 // No purple: the design rules keep it out of every preset.
+/** Longest theme name, in code points (the theme file and prefs.rs agree). */
+export const MAX_NAME = 32;
+
 const SWATCHES: { name: string; hex: string }[] = [
   { name: "Blue", hex: "#0071f6" },
   { name: "Green", hex: "#1fae6c" },
@@ -42,10 +45,18 @@ export function ThemeDialog({
   const [hex, setHex] = useState(initial.accent.toUpperCase());
   const [tint, setTint] = useState(initial.tint);
   const trimmed = name.trim();
-  const nameError = taken.some((t) => t.toLowerCase() === trimmed.toLowerCase()) ? "Name taken" : null;
+  // The same rules as the theme file and the app (prefs.rs): 1–32 characters
+  // counted as code points, no control characters.
+  const nameError = /\p{Cc}/u.test(trimmed)
+    ? "No control characters"
+    : [...trimmed].length > MAX_NAME
+      ? `Up to ${MAX_NAME} characters`
+      : taken.some((t) => t.toLowerCase() === trimmed.toLowerCase())
+        ? "Name taken"
+        : null;
   const hexOk = HEX.test(hex);
   const hexError = hex && !hexOk ? "Use #RRGGBB" : null;
-  const ok = trimmed.length > 0 && [...trimmed].length <= 32 && !nameError && hexOk;
+  const ok = trimmed.length > 0 && !nameError && hexOk;
   const accent = hexOk ? hex.toLowerCase() : initial.accent;
   const preview = customTheme("preview", trimmed, accent, tint);
   const swatch = SWATCHES.find((s) => s.hex === hex.toLowerCase())?.hex ?? "";
@@ -70,7 +81,7 @@ export function ThemeDialog({
         </>
       }
     >
-      <Field label="Name" value={name} maxLength={32} onChange={setName} error={nameError} onKeyDown={(e) => e.key === "Enter" && submit()} />
+      <Field label="Name" value={name} onChange={setName} error={nameError} onKeyDown={(e) => e.key === "Enter" && submit()} />
       <div className="flabel" style={{ marginTop: 18 }}>
         Accent
       </div>

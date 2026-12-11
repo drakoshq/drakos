@@ -39,6 +39,10 @@ export async function enterVault() {
   const { state } = await invoke<{ state: string }>("vault_state");
   if (state === "none") {
     secretKey = (await invoke<{ secretKey: string }>("vault_create", { password: PASSWORD })).secretKey;
+    // Confirm the Emergency Kit as a user would (copy the key, then confirm), so
+    // auto-lock and quitting behave as for any saved vault.
+    await invoke("copy_secret_key");
+    await invoke("kit_saved");
     await browser.refresh();
   } else if (state === "locked") {
     await unlockWith(PASSWORD);

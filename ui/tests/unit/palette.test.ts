@@ -59,7 +59,9 @@ describe("built-in themes", () => {
       const v = themeVars(byId(id), s, 100);
       expect(contrastRatio(v.g1000!, v.bg100!)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(v.g900!, v.bg100!)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(v.g800!, v.bg100!)).toBeGreaterThanOrEqual(3);
+      // g800 is --dim: 12-13px labels and table headers, so normal-text contrast.
+      expect(contrastRatio(v.g800!, v.bg100!)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(v.g800!, v.bg200!)).toBeGreaterThanOrEqual(4.5);
     },
   );
 

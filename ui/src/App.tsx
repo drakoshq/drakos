@@ -81,6 +81,27 @@ export function App() {
   useEffect(() => store.onEvent("lock", () => vault === "unlocked" && void lock()), [store, lock, vault]);
   useEffect(() => store.onEvent("locked", () => vault === "unlocked" && lockedUi()), [store, lockedUi, vault]);
 
+  // After an unlock or create reply, match what the app really has: a lock from
+  // the tray or sleep can land while the request runs, and its event may arrive first.
+  const stillUnlocked = useCallback(async () => {
+    const now = await backend.vaultState().catch(() => "locked" as const);
+    if (now !== "unlocked") lockedUi();
+    return now === "unlocked";
+  }, [backend, lockedUi]);
+
+  // A new vault's Emergency Kit that wasn't confirmed: back to it.
+  const showPendingKit = useCallback(async () => {
+    const key = await backend.kitKey().catch(() => null);
+    if (!key) return false;
+    setSecretKey(key);
+    setVault("unlocked");
+    navigate({ name: "kit" });
+    return true;
+  }, [backend, navigate]);
+
+  // Quit or close while the only copy of a new Secret Key is in memory.
+  useEffect(() => store.onEvent("kit-required", () => vault === "unlocked" && void showPendingKit()), [store, showPendingKit, vault]);
+
   // Pointer and key activity keeps the vault open (throttled).
   const lastTouch = useRef(0);
   useEffect(() => {
@@ -108,12 +129,15 @@ export function App() {
         version,
         invalidate: () => setVersion((v) => v + 1),
         secretKey,
-        vaultCreated: (key) => {
+        vaultCreated: async (key) => {
+          if (!(await stillUnlocked())) return;
           setSecretKey(key);
           setVault("unlocked");
           navigate({ name: "kit" });
         },
-        unlocked: () => {
+        unlocked: async () => {
+          if (!(await stillUnlocked())) return;
+          if (await showPendingKit()) return;
           setVault("unlocked");
           navigate(home());
         },
@@ -130,7 +154,7 @@ export function App() {
         pendingAdd,
         clearPendingAdd: () => setPendingAdd(null),
       },
-    [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd],
+    [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd, stillUnlocked, showPendingKit],
   );
 
   if (!state || !route) return <div className="app" />;

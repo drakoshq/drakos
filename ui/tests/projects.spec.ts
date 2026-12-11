@@ -213,3 +213,48 @@ test("the app locking clears a revealed value and an open dialog", async ({ page
   await expect(page.getByLabel("Master password")).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
+
+type Emit = { __drakosPrefs: { emit(name: string): void } };
+
+test("a pending Emergency Kit comes back after a lock and unlock", async ({ page }) => {
+  await page.goto("/?fresh=1");
+  await page.getByLabel("Password", { exact: true }).fill(FAKE_PASSWORD);
+  await page.getByLabel("Confirm password").fill(FAKE_PASSWORD);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page).toHaveURL(/#\/kit$/);
+  // Locked from the tray before the Kit was confirmed.
+  await page.evaluate(() => (window as unknown as Emit).__drakosPrefs.emit("lock"));
+  await expect(page).toHaveURL(/#\/unlock$/);
+  await page.getByLabel("Master password").fill(FAKE_PASSWORD);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect(page).toHaveURL(/#\/kit$/);
+  await expect(page.getByText("A3-7KQ2PX-9WMD4R-")).toBeVisible();
+});
+
+test("a field's error is its description", async ({ page }) => {
+  await page.goto("/#/unlock");
+  await page.getByLabel("Master password").fill("wrong");
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect(page.getByLabel("Master password")).toHaveAccessibleDescription("Wrong password");
+});
+
+test("a long paste keeps the Add button on screen", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 640 });
+  await unlock(page);
+  await page.getByRole("button", { name: "Add" }).click();
+  await page.getByRole("menuitem", { name: "Paste .env" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add secrets" });
+  const lines = Array.from({ length: 30 }, (_, i) => `KEY_${i}=v${i}`).join("\n");
+  await dialog.getByLabel(".env contents").fill(lines);
+  await expect(dialog.getByRole("button", { name: "Add 30 secrets" })).toBeInViewport();
+});
+
+test("a chosen option says it's chosen", async ({ page }) => {
+  await unlock(page);
+  await page.getByRole("button", { name: "Add" }).click();
+  await page.getByRole("menuitem", { name: "Paste .env" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add secrets" });
+  await dialog.getByTitle("Environment").click();
+  await expect(page.getByRole("menuitemradio", { name: "Production" })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("menuitemradio", { name: "Staging" })).toHaveAttribute("aria-checked", "false");
+});

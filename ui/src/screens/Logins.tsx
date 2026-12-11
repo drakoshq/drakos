@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useData } from "../app/AppContext";
+import { useData, useLoaded } from "../app/AppContext";
 import { useToast } from "../app/toast";
 import { useBackend } from "../backend/context";
 import type { LoginDetail } from "../backend/types";
@@ -13,7 +13,7 @@ export function Logins({ loginId }: { loginId?: string }) {
   const toast = useToast();
   const view = useData(() => backend.logins(), []);
   const id = loginId ?? view?.logins[0]?.id;
-  const detail = useData(() => (id ? backend.login(id) : Promise.resolve(null)), [id]);
+  const { data: detail, error } = useLoaded(() => (id ? backend.login(id) : Promise.resolve(null)), [id]);
 
   const side = view && (
     <>
@@ -56,6 +56,11 @@ export function Logins({ loginId }: { loginId?: string }) {
           ))}
         </div>
         {detail && <LoginView login={detail} />}
+        {error && (
+          <div className="l14 dim" role="alert" style={{ padding: 24 }}>
+            {error === "Not found" ? "This login doesn't exist." : error}
+          </div>
+        )}
       </div>
     </Shell>
   );

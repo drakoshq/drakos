@@ -69,6 +69,14 @@ export class TauriBackend implements Backend {
     return call<void>("kit_saved");
   }
 
+  async kitPending() {
+    return (await call<{ kitPending: boolean }>("vault_state")).kitPending;
+  }
+
+  kitKey() {
+    return call<string | null>("kit_key");
+  }
+
   saveEmergencyKit() {
     return call<Saved>("save_emergency_kit");
   }

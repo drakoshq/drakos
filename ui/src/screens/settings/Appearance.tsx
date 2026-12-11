@@ -12,7 +12,7 @@ import type { SchemePref, ThemeDef } from "../../theme/palette";
 import { MAX_THEME_FILE, parseThemeFile } from "../../theme/themeFile";
 import { SchemePreview } from "./SchemePreview";
 import { SetRow } from "./SetRow";
-import { ThemeDialog, type ThemeDraft } from "./ThemeDialog";
+import { MAX_NAME, ThemeDialog, type ThemeDraft } from "./ThemeDialog";
 
 const SCHEMES: { value: SchemePref; label: string }[] = [
   { value: "system", label: "System" },
@@ -28,11 +28,19 @@ const SIZES: { value: TextSize; label: string }[] = [
 const newId = () => [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const bareId = (themeId: string) => themeId.replace(/^custom:/, "");
 
-/** "Jade copy", or "Jade copy 2" when that is taken. */
-function freeName(base: string, taken: string[]): string {
+/** Cut to `max` code points (never splitting one), without trailing spaces. */
+const fit = (s: string, max: number) => [...s].slice(0, max).join("").trimEnd();
+
+/** "Jade copy", or "Jade copy 2" when that is taken; the base is shortened so the result stays within the name limit. */
+export function freeName(base: string, taken: string[]): string {
   const used = new Set(taken.map((t) => t.toLowerCase()));
-  if (!used.has(base.toLowerCase())) return base;
-  for (let n = 2; ; n++) if (!used.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`;
+  const first = fit(base, MAX_NAME);
+  if (!used.has(first.toLowerCase())) return first;
+  for (let n = 2; ; n++) {
+    const suffix = ` ${n}`;
+    const name = fit(base, MAX_NAME - suffix.length) + suffix;
+    if (!used.has(name.toLowerCase())) return name;
+  }
 }
 
 type Editing = { mode: "create"; draft: ThemeDraft } | { mode: "edit"; id: string; draft: ThemeDraft };
@@ -46,13 +54,19 @@ export function Appearance() {
   const fileRef = useRef<HTMLInputElement>(null);
   const full = prefs.customThemes.length >= MAX_CUSTOM_THEMES;
   const names = themes.map((t) => t.name);
+  // An import reads its file first: by then themes may have been added or
+  // removed, so it uses what's current then, not what was on screen at the start.
+  const latest = useRef({ prefs, names });
+  latest.current = { prefs, names };
 
   const duplicate = (t: ThemeDef) =>
     setEditing({ mode: "create", draft: { name: freeName(`${t.name} copy`, names), accent: t.dark.accent, tint: Math.round(t.strength * 50) } });
 
   const addTheme = (d: ThemeDraft) => {
+    const now = latest.current.prefs;
+    if (now.customThemes.length >= MAX_CUSTOM_THEMES) return toast(`Up to ${MAX_CUSTOM_THEMES} themes`);
     const c: CustomThemePref = { id: newId(), name: d.name, accent: d.accent, tint: d.tint };
-    void save({ customThemes: [...prefs.customThemes, c], theme: `custom:${c.id}` });
+    void save({ customThemes: [...now.customThemes, c], theme: `custom:${c.id}` });
   };
 
   const submit = (d: ThemeDraft) => {
@@ -81,7 +95,7 @@ export function Appearance() {
     if (!f) return;
     const parsed = f.size > MAX_THEME_FILE ? ({ ok: false } as const) : parseThemeFile(await f.text());
     if (!parsed.ok) return toast("Not a Drakos theme");
-    addTheme({ name: freeName(parsed.name, names), accent: parsed.accent, tint: parsed.tint });
+    addTheme({ name: freeName(parsed.name, latest.current.names), accent: parsed.accent, tint: parsed.tint });
   };
   const schemeRadio = useRadioGroup(
     SCHEMES.map((s) => s.value),

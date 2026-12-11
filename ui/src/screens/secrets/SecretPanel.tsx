@@ -40,7 +40,31 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
     };
   }, [revealed]);
 
-  useEffect(() => setRevealed(null), [name]);
+  // A reveal answers for the secret it was asked about: one that comes back
+  // after the selection changed is dropped, not shown on the new secret.
+  const identity = `${project.join("/")}:${name}`;
+  const current = useRef(identity);
+  current.current = identity;
+  useEffect(() => setRevealed(null), [identity]);
+
+  async function reveal(env: EnvName) {
+    const askedFor = identity;
+    try {
+      const value = await backend.reveal(project, name, env);
+      if (current.current === askedFor) setRevealed({ env, value });
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't reveal");
+    }
+  }
+
+  async function copy(env: EnvName) {
+    try {
+      const { clearsInSeconds } = await backend.copySecret(project, name, env);
+      toast(`Copied ${name}`, `· clears in ${clearsInSeconds}s`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't copy");
+    }
+  }
 
   const now = new Date();
   const when = (iso: string) => (now.getTime() - new Date(iso).getTime() < DAY_MS ? formatAge(iso, now, "short") : formatDay(iso));
@@ -87,17 +111,9 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
                       {revealed?.env === env ? (
                         <IconButton small icon="eyeoff" label={`Hide ${env}`} onClick={() => setRevealed(null)} />
                       ) : (
-                        <IconButton small icon="eye" label={`Reveal ${env}`} onClick={async () => setRevealed({ env, value: await backend.reveal(project, name, env) })} />
+                        <IconButton small icon="eye" label={`Reveal ${env}`} onClick={() => void reveal(env)} />
                       )}
-                      <IconButton
-                        small
-                        icon="copy"
-                        label={`Copy ${env}`}
-                        onClick={async () => {
-                          const { clearsInSeconds } = await backend.copySecret(project, name, env);
-                          toast(`Copied ${name}`, `· clears in ${clearsInSeconds}s`);
-                        }}
-                      />
+                      <IconButton small icon="copy" label={`Copy ${env}`} onClick={() => void copy(env)} />
                     </span>
                   </>
                 ) : (
@@ -132,14 +148,21 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
                         small
                         icon="reset"
                         onClick={async () => {
+                          let done = 0;
                           try {
-                            for (const v of old) await backend.restoreVersion(project, name, v.env, v.index);
+                            for (const v of old) {
+                              await backend.restoreVersion(project, name, v.env, v.index);
+                              done += 1;
+                            }
+                            toast("Restored", `· ${old.map((v) => v.env).join(", ")}`);
                           } catch (e) {
                             toast(e instanceof Error ? e.message : "Couldn't restore");
-                            return;
+                          } finally {
+                            // A shown value is the old version now; and any restore
+                            // that did land must show, even if a later one failed.
+                            setRevealed(null);
+                            if (done > 0) invalidate();
                           }
-                          invalidate();
-                          toast("Restored", `· ${old.map((v) => v.env).join(", ")}`);
                         }}
                       >
                         Restore

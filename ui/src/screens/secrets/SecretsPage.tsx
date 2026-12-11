@@ -41,9 +41,12 @@ export function SecretsPage({ project }: { project: string[] }) {
     if (fresh && all && !exists && all.length > 0) navigate({ name: "secrets", project: all[0]! });
   }, [fresh, all, exists, navigate]);
 
+  // A new project clears the selection. The workspace finishing loading for the
+  // same project doesn't: a secret asked for from Search stays open.
+  useEffect(() => setSelected(null), [key]);
+
   useEffect(() => {
     if (exists) remember(project);
-    setSelected(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, exists]);
 

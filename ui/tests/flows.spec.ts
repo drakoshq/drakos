@@ -56,7 +56,11 @@ test("03 emergency kit gate", async ({ page }, info) => {
   const open = page.getByRole("button", { name: "Open vault" });
   await expect(open).toBeDisabled();
   await page.getByRole("checkbox", { name: "I've saved it somewhere safe" }).click();
+  // Ticking the box isn't a copy: the Kit has to be saved or the key copied.
+  await expect(open).toBeDisabled();
+  await page.getByRole("button", { name: "Copy Secret Key" }).click();
   await expect(open).toBeEnabled();
+  await expect(page.getByText("Copied Secret Key")).toBeHidden({ timeout: 10_000 });
   await page.getByRole("checkbox", { name: "I've saved it somewhere safe" }).focus();
   await page.mouse.move(0, 0);
   await shot(page, "03-emergency-kit", info);

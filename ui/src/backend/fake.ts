@@ -85,6 +85,10 @@ export class FakeBackend implements Backend {
   private projects_: ProjectNode[];
   private history_ = clone(fx.HISTORY);
   private needsKey: boolean;
+  /** A new vault whose Emergency Kit isn't confirmed yet, as in the app. */
+  private kitPending_ = false;
+  /** The Kit was saved or the key copied: confirming it is allowed. */
+  private keyOut = false;
 
   constructor(opts: { fresh?: boolean; needsSecretKey?: boolean; empty?: boolean; now: Date }) {
     this.state = opts.fresh ? "none" : "locked";
@@ -104,7 +108,18 @@ export class FakeBackend implements Backend {
 
   async createVault(_password: string) {
     this.state = "unlocked";
+    this.kitPending_ = true;
+    this.keyOut = false;
     return { secretKey: FAKE_SECRET_KEY };
+  }
+
+  async kitPending() {
+    return this.kitPending_;
+  }
+
+  async kitKey() {
+    if (this.state !== "unlocked") throw new Error("locked");
+    return this.kitPending_ ? FAKE_SECRET_KEY : null;
   }
 
   async unlock(password: string, secretKey?: string): Promise<UnlockResult> {
@@ -130,12 +145,18 @@ export class FakeBackend implements Backend {
   async touch() {}
 
   async copySecretKey() {
+    this.keyOut = true;
     return { clearsInSeconds: this.settings_.clipboardClearSeconds };
   }
 
-  async kitSaved() {}
+  async kitSaved() {
+    if (this.kitPending_ && !this.keyOut) throw new Error("Save the Emergency Kit or copy the Secret Key first");
+    this.kitPending_ = false;
+  }
 
   async saveEmergencyKit(): Promise<Saved> {
+    this.keyOut = true;
+    this.kitPending_ = false;
     return "saved";
   }
 
@@ -168,11 +189,22 @@ export class FakeBackend implements Backend {
     if (siblings.some((s) => s !== node && s.name.toLowerCase() === n.toLowerCase())) throw new Error("Name taken");
     const from = key(path);
     const to = key([...path.slice(0, -1), n]);
+    const moved = (k: string) => k === from || k.startsWith(`${from}/`);
     for (const k of Object.keys(this.secretsByPath)) {
-      if (k === from || k.startsWith(`${from}/`)) {
+      if (moved(k)) {
         const rows = this.secretsByPath[k]!;
         delete this.secretsByPath[k];
         this.secretsByPath[to + k.slice(from.length)] = rows;
+      }
+    }
+    // History is keyed `path:name`: it moves with the rows.
+    for (const id of Object.keys(this.history_)) {
+      const at = id.lastIndexOf(":");
+      const path = id.slice(0, at);
+      if (moved(path)) {
+        const entries = this.history_[id]!;
+        delete this.history_[id];
+        this.history_[to + path.slice(from.length) + id.slice(at)] = entries;
       }
     }
     node.name = n;
@@ -185,6 +217,9 @@ export class FakeBackend implements Backend {
     const siblings = path.length > 1 ? findNode(this.projects_, path.slice(0, -1))!.children : this.projects_;
     siblings.splice(siblings.indexOf(node), 1);
     delete this.secretsByPath[key(path)];
+    for (const id of Object.keys(this.history_)) {
+      if (id.startsWith(`${key(path)}:`)) delete this.history_[id];
+    }
   }
 
   async passwordStrength(password: string): Promise<0 | 1 | 2 | 3 | 4> {
@@ -256,6 +291,8 @@ export class FakeBackend implements Backend {
     const i = rows.findIndex((r) => r.name === name);
     if (i < 0) throw new Error("Not found");
     rows.splice(i, 1);
+    // A secret made again later starts its own history.
+    delete this.history_[`${key(project)}:${name}`];
   }
 
   async restoreVersion(project: string[], name: string, env: EnvName, index: number) {
@@ -285,8 +322,8 @@ export class FakeBackend implements Backend {
     return { clearsInSeconds: this.settings_.clipboardClearSeconds };
   }
 
-  async previewEnv(text: string, project: string[], _env: EnvName): Promise<EnvPreview> {
-    const existing = new Set(this.own(project).map((s) => s.name));
+  async previewEnv(text: string, project: string[], env: EnvName): Promise<EnvPreview> {
+    const existing = new Set(this.own(project).filter((s) => s.set[env]).map((s) => s.name));
     const seen = new Set<string>();
     const out: EnvPreview = { entries: [], errors: [] };
     text.split(/\r?\n/).forEach((raw, i) => {
@@ -310,6 +347,8 @@ export class FakeBackend implements Backend {
     for (const { name } of entries) {
       const found = rows.find((r) => r.name === name);
       if (found) {
+        // Read (or seed) the history before changing the row, then record this write.
+        this.history(project, name, found).unshift({ kind: found.set[env] ? "rotated" : "added", by: "You", envs: [env], at });
         found.set[env] = true;
         found.by = "You";
         found.updatedAt = at;

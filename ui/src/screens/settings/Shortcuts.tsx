@@ -55,6 +55,17 @@ export function Shortcuts() {
     void save(next);
   };
 
+  // Resetting can collide too: another shortcut may have taken this one's default.
+  const reset = (s: ShortcutDef) => {
+    const p = s.default ? checkCombo(s.default, s.id, all) : null;
+    if (p) {
+      const by = p.error === "used" ? SHORTCUTS.find((x) => x.id === p.by)! : null;
+      return setProblem({ id: s.id, text: by ? `Used by ${by.label}` : "Reserved" });
+    }
+    setProblem(null);
+    set(s, s.default);
+  };
+
   const onRecordKey = (s: ShortcutDef, e: KeyboardEvent) => {
     if (e.key === "Tab") return;
     e.preventDefault();
@@ -115,7 +126,7 @@ export function Shortcuts() {
               </button>
             )}
             {changed ? (
-              <IconButton small icon="reset" label={`Reset ${name}`} onClick={() => set(s, s.default)} />
+              <IconButton small icon="reset" label={`Reset ${name}`} onClick={() => reset(s)} />
             ) : (
               <span style={{ width: 28 }} />
             )}

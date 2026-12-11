@@ -67,19 +67,28 @@ export function AppearanceProvider({ store, initial, children }: { store: PrefsS
     void store.uiReady().catch(() => {});
   }, [store]);
 
-  const latest = useRef(view);
-  latest.current = view;
+  // Saves run one at a time, each built on what the store last confirmed. The
+  // screen shows that plus every change still in flight, so a failed save drops
+  // only its own change and never restores another unsaved one.
+  const confirmed = useRef(initial);
+  const inFlight = useRef<Partial<Prefs>[]>([]);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
   const update = useCallback(
-    async (patch: Partial<Prefs>) => {
-      const before = latest.current;
-      const next = { ...before.prefs, ...patch };
-      setView({ ...before, prefs: next });
-      try {
-        setView(await store.set(next));
-      } catch (e) {
-        setView(before);
-        throw e;
-      }
+    (patch: Partial<Prefs>) => {
+      const show = () =>
+        setView({ ...confirmed.current, prefs: Object.assign({}, confirmed.current.prefs, ...inFlight.current) as Prefs });
+      inFlight.current.push(patch);
+      show();
+      const run = queue.current.then(async () => {
+        try {
+          confirmed.current = await store.set({ ...confirmed.current.prefs, ...patch });
+        } finally {
+          inFlight.current.splice(inFlight.current.indexOf(patch), 1);
+          show();
+        }
+      });
+      queue.current = run.catch(() => {});
+      return run;
     },
     [store],
   );

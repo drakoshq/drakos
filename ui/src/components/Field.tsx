@@ -15,6 +15,9 @@ interface FieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "onChan
 
 export function Field({ label, value, onChange, error, secret, initiallyVisible, trailing, labelStyle, ...rest }: FieldProps) {
   const id = useId();
+  const errorId = `${id}-error`;
+  // The visible error is the field's description too, after any the caller gave.
+  const describedBy = [rest["aria-describedby"], error ? errorId : null].filter(Boolean).join(" ") || undefined;
   const [visible, setVisible] = useState(!!initiallyVisible);
   return (
     <>
@@ -32,6 +35,8 @@ export function Field({ label, value, onChange, error, secret, initiallyVisible,
           spellCheck={false}
           autoComplete="off"
           {...rest}
+          aria-describedby={describedBy}
+          aria-errormessage={error ? errorId : undefined}
         />
         {trailing}
         {secret && (
@@ -43,7 +48,11 @@ export function Field({ label, value, onChange, error, secret, initiallyVisible,
           />
         )}
       </div>
-      {error && <div className="ferr">{error}</div>}
+      {error && (
+        <div className="ferr" id={errorId}>
+          {error}
+        </div>
+      )}
     </>
   );
 }

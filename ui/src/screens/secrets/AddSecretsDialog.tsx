@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useToast } from "../../app/toast";
 import { useBackend } from "../../backend/context";
@@ -37,12 +37,18 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
   const [text, setText] = useState("");
   const [editing, setEditing] = useState(true);
   const [preview, setPreview] = useState<EnvPreview>({ entries: [], errors: [] });
+  // One save at a time: a double click must not add the same value twice.
+  const [saving, setSaving] = useState(false);
+  const saving_ = useRef(false);
 
   useEffect(() => {
     let live = true;
-    backend.previewEnv(text, project, env).then((p) => {
-      if (live) setPreview(p);
-    });
+    backend.previewEnv(text, project, env).then(
+      (p) => {
+        if (live) setPreview(p);
+      },
+      () => {},
+    );
     return () => {
       live = false;
     };
@@ -54,7 +60,9 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
   const submitLabel = mode === "one" || count === 1 ? "Add secret" : count === 0 ? "Add secrets" : `Add ${count} secrets`;
 
   async function submit() {
-    if (blocked) return;
+    if (blocked || saving_.current) return;
+    saving_.current = true;
+    setSaving(true);
     let added: number;
     try {
       if (mode === "paste") {
@@ -75,6 +83,10 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
     } catch (e) {
       toast(e instanceof Error ? e.message : "Couldn't save");
       return;
+    } finally {
+      // Cleared on failure too, so the user can try again.
+      saving_.current = false;
+      setSaving(false);
     }
     invalidate();
     onClose();
@@ -90,7 +102,7 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={blocked} onClick={submit}>
+          <Button variant="primary" disabled={blocked || saving} onClick={submit}>
             {submitLabel}
           </Button>
         </>

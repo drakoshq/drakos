@@ -15,6 +15,7 @@ npm ci
 npm run build -w ui
 cargo test --workspace
 npm test -w ui
+npm exec -w ui -- playwright install --with-deps chromium webkit
 npm run test:screens -w ui
 ```
 

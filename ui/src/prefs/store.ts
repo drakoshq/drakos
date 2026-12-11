@@ -3,7 +3,7 @@ import { themeFileText } from "../theme/themeFile";
 import { DEFAULT_PREFS, type Prefs, type PrefsView, type ShortcutError, type ShortcutId } from "./types";
 
 /** "lock": the user asked to lock (tray, before step 2). "locked": the app locked the vault. */
-export type AppEvent = "open-search" | "lock" | "locked";
+export type AppEvent = "open-search" | "lock" | "locked" | "kit-required";
 
 export interface PrefsStore {
   get(): Promise<PrefsView>;

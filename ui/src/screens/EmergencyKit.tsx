@@ -13,6 +13,9 @@ export function EmergencyKit() {
   const { lastProject } = useLastProject();
   const toast = useToast();
   const [saved, setSaved] = useState(false);
+  // The checkbox alone isn't a copy: the Kit must be saved or the key copied first.
+  const [keyOut, setKeyOut] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const groups = (secretKey ?? "").split("-");
   const shown = groups.slice(0, 3).join("-") + "-";
   const hidden = groups.slice(3).map((g) => "•".repeat(g.length)).join("-");
@@ -37,8 +40,14 @@ export function EmergencyKit() {
           icon="copy"
           label="Copy Secret Key"
           onClick={async () => {
-            const { clearsInSeconds } = await backend.copySecretKey();
-            toast("Copied Secret Key", `· clears in ${clearsInSeconds}s`);
+            try {
+              const { clearsInSeconds } = await backend.copySecretKey();
+              setKeyOut(true);
+              setError(null);
+              toast("Copied Secret Key", `· clears in ${clearsInSeconds}s`);
+            } catch {
+              setError("Couldn't copy the Secret Key");
+            }
           }}
         />
       </div>
@@ -47,21 +56,38 @@ export function EmergencyKit() {
         icon="download"
         style={{ marginTop: 16 }}
         onClick={async () => {
-          if ((await backend.saveEmergencyKit()) === "saved") toast("Saved Emergency Kit");
+          try {
+            // Cancelling the dialog is not an error.
+            if ((await backend.saveEmergencyKit()) !== "saved") return;
+            setKeyOut(true);
+            setError(null);
+            toast("Saved Emergency Kit");
+          } catch {
+            setError("Couldn't save the Emergency Kit");
+          }
         }}
       >
         Download Emergency Kit
       </Button>
+      {error && (
+        <div className="ferr" role="alert">
+          {error}
+        </div>
+      )}
       <div style={{ marginTop: 20 }}>
         <Checkbox checked={saved} onChange={setSaved} label="I've saved it somewhere safe" />
       </div>
       <Button
         variant="primary"
         full
-        disabled={!saved}
+        disabled={!saved || !keyOut}
         style={{ marginTop: 20 }}
         onClick={async () => {
-          await backend.kitSaved().catch(() => {});
+          try {
+            await backend.kitSaved();
+          } catch (e) {
+            return setError(e instanceof Error ? e.message : "Something went wrong");
+          }
           navigate({ name: "secrets", project: lastProject });
         }}
       >

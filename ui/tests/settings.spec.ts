@@ -44,7 +44,9 @@ test("mac labels", async ({ page }) => {
   await expect(page.getByRole("switch", { name: "Lock when the Mac sleeps" })).toBeVisible();
 });
 
-test("13 agents", async ({ page }, info) => {
+test("13 agents", async ({ page, context, browserName }, info) => {
+  // The setup command goes on the real clipboard; headless Chromium needs permission.
+  if (browserName === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await unlock(page);
   await page.goto("/#/settings/agents");
   await expect(page.getByText("MCP ready")).toBeVisible();
@@ -61,12 +63,12 @@ test("15 default agent menu", async ({ page }, info) => {
   await page.getByRole("button", { name: "Claude Code", exact: true }).first().click();
   const menu = page.getByRole("menu", { name: "Default agent" });
   await expect(menu.getByText("Your agents")).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: /Codex/ })).toBeVisible();
+  await expect(menu.getByRole("menuitemradio", { name: /Codex/ })).toBeVisible();
   await expect(menu.getByRole("menuitem", { name: /Local model/ })).toContainText("Ollama not found");
   await expect(menu.getByRole("menuitem", { name: /Your API key/ })).toContainText("Add");
   await page.mouse.move(0, 0);
   await shot(page, "15-default-agent", info);
-  await menu.getByRole("menuitem", { name: /Codex/ }).click();
+  await menu.getByRole("menuitemradio", { name: /Codex/ }).click();
   await expect(page.getByRole("button", { name: "Codex", exact: true }).first()).toBeVisible();
 });
 
@@ -81,7 +83,7 @@ test("auto-lock change updates lock tooltip", async ({ page }) => {
   await unlock(page);
   await page.goto("/#/settings/security");
   await page.getByRole("button", { name: "5 minutes" }).click();
-  await page.getByRole("menuitem", { name: "15 minutes" }).click();
+  await page.getByRole("menuitemradio", { name: "15 minutes" }).click();
   await expect(page.getByRole("button", { name: "Lock now · auto-locks after 15 min" })).toBeVisible();
 });
 

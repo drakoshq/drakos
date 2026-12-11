@@ -156,8 +156,12 @@ export interface Backend {
   touch(): Promise<void>;
   passwordStrength(password: string): Promise<0 | 1 | 2 | 3 | 4>;
   copySecretKey(): Promise<{ clearsInSeconds: number }>;
-  /** The user saved the Emergency Kit: auto-lock may resume. */
+  /** The user saved the Emergency Kit: auto-lock may resume. Rejects until the Kit was saved or the key copied. */
   kitSaved(): Promise<void>;
+  /** A new vault's Emergency Kit isn't confirmed yet: show it again after unlock. */
+  kitPending(): Promise<boolean>;
+  /** The pending Kit's Secret Key (unlocked only), or null when nothing is pending. */
+  kitKey(): Promise<string | null>;
   saveEmergencyKit(): Promise<Saved>;
 
   workspace(): Promise<Workspace>;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useToast } from "../../app/toast";
 import { useBackend } from "../../backend/context";
@@ -16,8 +16,17 @@ export function General() {
   const file = useData(() => backend.vaultInfo(), []);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The field follows the stored name only while the user hasn't typed past
+  // what was last loaded or submitted: a reload after a rename keeps a newer draft.
+  const draft = useRef(name);
+  draft.current = name;
+  const shown = useRef<string | null>(null);
   useEffect(() => {
-    if (ws) setName(ws.vaultName);
+    if (!ws) return;
+    if (shown.current === null || draft.current === shown.current) {
+      setName(ws.vaultName);
+      shown.current = ws.vaultName;
+    }
   }, [ws]);
 
   const rename = async () => {
@@ -25,6 +34,7 @@ export function General() {
     if (!ws || next === ws.vaultName) return setError(null);
     if (!next) return setError("Name needed");
     setError(null);
+    shown.current = name;
     try {
       await backend.renameVault(next);
     } catch (e) {
