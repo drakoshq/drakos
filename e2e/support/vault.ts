@@ -25,10 +25,27 @@ export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Pr
   )) as T;
 }
 
+/**
+ * Delete a file, waiting while Windows still has it open: the previous spec's
+ * app may still be exiting (it clears the clipboard on quit) with the vault open.
+ */
+async function removeWhenFree(file: string) {
+  const end = Date.now() + 15_000;
+  for (;;) {
+    try {
+      return fs.rmSync(file, { force: true });
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if ((code !== "EPERM" && code !== "EBUSY") || Date.now() > end) throw e;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+}
+
 /** Remove the vault, so the app shows the create screen again. */
 export async function freshVault() {
   await invoke("vault_lock");
-  for (const f of fs.readdirSync(dataDir())) fs.rmSync(path.join(dataDir(), f), { force: true });
+  for (const f of fs.readdirSync(dataDir())) await removeWhenFree(path.join(dataDir(), f));
   secretKey = null;
   await browser.refresh();
   await expect($("h1=Create a master password")).toBeDisplayed();
