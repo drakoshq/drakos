@@ -1,6 +1,14 @@
 /* Components, ported one-to-one from build.py. */
 /* top bar + tabs */
 .top{height:52px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--line)}
+/* our own window frame: Mac-style buttons, grey until the pointer is over them */
+.wc{display:flex;gap:8px;flex:none;margin-right:4px}
+.wc button{width:12px;height:12px;border-radius:50%;padding:0;display:grid;place-items:center;background:var(--g500);color:transparent}
+.wc:hover .wc-close,.wc:focus-within .wc-close{background:#ff5f57}.wc:hover .wc-min,.wc:focus-within .wc-min{background:#febc2e}.wc:hover .wc-max,.wc:focus-within .wc-max{background:#28c840}
+.wc:hover button,.wc:focus-within button{color:rgba(0,0,0,.6)}.wc button:focus-visible{border-radius:50%}
+.top .crumbs *,.top .mark *{pointer-events:none}
+.gatebar{height:52px;flex:none;display:flex;align-items:center;padding:0 16px}
+.gate{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
 .mark{width:22px;height:22px;color:var(--text);display:grid;place-items:center}.mark svg{width:100%;height:100%;display:block}
 .xicon{width:20px;height:20px;border-radius:5px;background:var(--bg100);border:1px solid var(--g400);display:grid;place-items:center;color:var(--g1000)}.xicon svg{width:16px;height:16px}
 .crumbs{display:flex;align-items:center;gap:8px;color:var(--muted)}.crumbs .sep{color:var(--faint)}.crumbs b{font-weight:500;color:var(--text)}

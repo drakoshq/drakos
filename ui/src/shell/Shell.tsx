@@ -10,6 +10,7 @@ import { labels } from "../lib/platform";
 import { ariaCombo, bindings, comboFromEvent, formatCombo, matches } from "../app/shortcuts";
 import { usePrefs } from "../prefs/AppearanceProvider";
 import { toHash, type Route } from "../lib/routes";
+import { WindowControls } from "./WindowControls";
 
 export type Tab = "Secrets" | "Logins" | "Activity" | "Settings";
 
@@ -85,11 +86,12 @@ function TopBar({ crumbs, onSearch }: { crumbs: string[]; onSearch?: () => void 
   const mac = l.mod === "⌘";
   const lockLabel = `Lock now · auto-locks after ${minutes >= 60 ? `${minutes / 60} h` : `${minutes} min`}`;
   return (
-    <header className="top" style={l.trafficLights ? { paddingLeft: 84 } : undefined} data-tauri-drag-region={l.trafficLights || undefined}>
-      <span className="mark">
+    <header className="top" style={l.trafficLights ? { paddingLeft: 84 } : undefined} data-tauri-drag-region>
+      <WindowControls />
+      <span className="mark" data-tauri-drag-region>
         <Mark />
       </span>
-      <span className="crumbs l14">
+      <span className="crumbs l14" data-tauri-drag-region>
         {crumbs.map((c, i) => (
           <span key={i} className="row gap8">
             {i > 0 && <span className="sep">/</span>}
@@ -100,7 +102,7 @@ function TopBar({ crumbs, onSearch }: { crumbs: string[]; onSearch?: () => void 
           <Icon name="updown" size={14} />
         </span>
       </span>
-      <span className="grow" />
+      <span className="grow" data-tauri-drag-region />
       <button type="button" className="search l13" onClick={onSearch} aria-label="Search" aria-keyshortcuts={ariaCombo(search, mac)}>
         <Icon name="search" size={14} />
         <span className="grow" style={{ textAlign: "left" }}>

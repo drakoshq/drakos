@@ -23,6 +23,7 @@ import {
   type TaskList,
   type UnlockResult,
   type VaultState,
+  type WindowApi,
   type Workspace,
 } from "./types";
 
@@ -60,6 +61,36 @@ function checkProfile(p: Profile): Profile {
   return { fullName, username, picture: p.picture };
 }
 
+/** A pretend window: remembers whether it's maximised and lists every call for the screen tests. */
+function fakeWindow(): WindowApi {
+  let maximized = false;
+  const listeners = new Set<() => void>();
+  const record = (name: string) => {
+    const g = globalThis as unknown as { __drakosWindowCalls?: string[] };
+    (g.__drakosWindowCalls ??= []).push(name);
+  };
+  return {
+    async minimize() {
+      record("minimize");
+    },
+    async toggleMaximize() {
+      record("toggleMaximize");
+      maximized = !maximized;
+      listeners.forEach((cb) => cb());
+    },
+    async close() {
+      record("close");
+    },
+    async isMaximized() {
+      return maximized;
+    },
+    onResized(cb) {
+      listeners.add(cb);
+      return () => void listeners.delete(cb);
+    },
+  };
+}
+
 function withVersions(history: HistoryEntry[]): HistoryEntry[] {
   const totals = Object.fromEntries(ENVS.map((e) => [e, history.filter((h) => h.envs.includes(e)).length])) as Record<EnvName, number>;
   const seen = Object.fromEntries(ENVS.map((e) => [e, 0])) as Record<EnvName, number>;
@@ -90,6 +121,7 @@ function checkProjectName(name: string): string {
 }
 
 export class FakeBackend implements Backend {
+  readonly window = fakeWindow();
   private state: VaultState;
   private readonly now: Date;
   private secretsByPath = clone(fx.SECRETS);

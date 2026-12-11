@@ -152,7 +152,19 @@ export type UnlockResult = { ok: true } | { ok: false; error: "wrong-password" |
 export type Saved = "saved" | "cancelled";
 
 /** Methods reject with an Error whose message is a few words for the user ("Name taken"). */
+/** The app window, for our own title bar buttons. */
+export interface WindowApi {
+  minimize(): Promise<void>;
+  toggleMaximize(): Promise<void>;
+  /** Asks to close: the app decides whether that hides, quits or shows the Emergency Kit. */
+  close(): Promise<void>;
+  isMaximized(): Promise<boolean>;
+  /** Calls back whenever the window's size changes. Returns the unsubscribe. */
+  onResized(cb: () => void): () => void;
+}
+
 export interface Backend {
+  readonly window: WindowApi;
   vaultState(): Promise<VaultState>;
   /** Locked, and this device's keychain doesn't hold the Secret Key. */
   needsSecretKey(): Promise<boolean>;

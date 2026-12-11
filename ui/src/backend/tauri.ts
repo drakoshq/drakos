@@ -3,6 +3,7 @@
 // empty here.
 
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { SETUP_COMMAND } from "./fake";
 import type {
   AgentsView,
@@ -16,6 +17,7 @@ import type {
   SecretDetail,
   SecretsView,
   Profile,
+  WindowApi,
   Settings,
   TaskDetail,
   TaskList,
@@ -33,7 +35,20 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   }
 }
 
+const tauriWindow: WindowApi = {
+  minimize: () => getCurrentWindow().minimize(),
+  toggleMaximize: () => getCurrentWindow().toggleMaximize(),
+  close: () => getCurrentWindow().close(),
+  isMaximized: () => getCurrentWindow().isMaximized(),
+  onResized(cb) {
+    const off = getCurrentWindow().onResized(() => cb());
+    return () => void off.then((f) => f());
+  },
+};
+
 export class TauriBackend implements Backend {
+  readonly window = tauriWindow;
+
   async vaultState() {
     return (await call<{ state: VaultState }>("vault_state")).state;
   }
