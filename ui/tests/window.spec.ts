@@ -61,18 +61,15 @@ test("bar controls still click", async ({ page }) => {
 for (const platform of ["windows", "macos", "linux"]) {
   test(`top bar drags on ${platform}`, async ({ page }) => {
     await unlock(page, `?platform=${platform}`);
-    const top = page.locator(".top");
-    await expect(top).toHaveAttribute("data-tauri-drag-region", /.*/);
-    for (const sel of [".mark", ".crumbs", ".grow"]) {
-      await expect(top.locator(sel).first()).toHaveAttribute("data-tauri-drag-region", /.*/);
-    }
+    // "deep": the whole bar drags, except its buttons and links (Tauri's drag script skips those).
+    await expect(page.locator(".top")).toHaveAttribute("data-tauri-drag-region", "deep");
   });
 }
 
 test("gate screens get the strip", async ({ page }) => {
   const strip = async (platform: string) => {
     const s = page.locator(".gatebar");
-    await expect(s).toHaveAttribute("data-tauri-drag-region", /.*/);
+    await expect(s).toHaveAttribute("data-tauri-drag-region", "deep");
     expect((await s.boundingBox())!.height).toBe(52);
     await expect(group(page)).toHaveCount(platform === "macos" ? 0 : 1);
   };

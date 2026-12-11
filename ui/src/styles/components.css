@@ -6,7 +6,6 @@
 .wc button{width:12px;height:12px;border-radius:50%;padding:0;display:grid;place-items:center;background:var(--g500);color:transparent}
 .wc:hover .wc-close,.wc:focus-within .wc-close{background:#ff5f57}.wc:hover .wc-min,.wc:focus-within .wc-min{background:#febc2e}.wc:hover .wc-max,.wc:focus-within .wc-max{background:#28c840}
 .wc:hover button,.wc:focus-within button{color:rgba(0,0,0,.6)}.wc button:focus-visible{border-radius:50%}
-.top .crumbs *,.top .mark *{pointer-events:none}
 .gatebar{height:52px;flex:none;display:flex;align-items:center;padding:0 16px}
 .gate{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
 .mark{width:22px;height:22px;color:var(--text);display:grid;place-items:center}.mark svg{width:100%;height:100%;display:block}

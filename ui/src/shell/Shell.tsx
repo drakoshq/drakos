@@ -116,12 +116,12 @@ function TopBar({ crumbs, onSearch }: { crumbs: string[]; onSearch?: () => void 
   const mac = l.mod === "⌘";
   const lockLabel = `Lock now · auto-locks after ${minutes >= 60 ? `${minutes / 60} h` : `${minutes} min`}`;
   return (
-    <header className="top" style={l.trafficLights ? { paddingLeft: 84 } : undefined} data-tauri-drag-region>
+    <header className="top" style={l.trafficLights ? { paddingLeft: 84 } : undefined} data-tauri-drag-region="deep">
       <WindowControls />
-      <span className="mark" data-tauri-drag-region>
+      <span className="mark">
         <Mark />
       </span>
-      <span className="crumbs l14" data-tauri-drag-region>
+      <span className="crumbs l14">
         {crumbs.map((c, i) => (
           <span key={i} className="row gap8">
             {i > 0 && <span className="sep">/</span>}
@@ -132,7 +132,7 @@ function TopBar({ crumbs, onSearch }: { crumbs: string[]; onSearch?: () => void 
           <Icon name="updown" size={14} />
         </span>
       </span>
-      <span className="grow" data-tauri-drag-region />
+      <span className="grow" />
       <button type="button" className="search l13" onClick={onSearch} aria-label="Search" aria-keyshortcuts={ariaCombo(search, mac)}>
         <Icon name="search" size={14} />
         <span className="grow" style={{ textAlign: "left" }}>

@@ -10,7 +10,7 @@ import { formatAge } from "../lib/time";
 export function Center({ width, children }: { width: number; children: ReactNode }) {
   return (
     <div className="app">
-      <div className="gatebar" data-tauri-drag-region>
+      <div className="gatebar" data-tauri-drag-region="deep">
         <WindowControls />
       </div>
       <div className="gate">
