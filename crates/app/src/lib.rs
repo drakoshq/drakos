@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use drakos_platform::ipc::{Endpoint, ServeError, serve};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use prefs::{Prefs, PrefsView, ShortcutError, ShortcutId};
 use window::StartState;
@@ -115,6 +115,12 @@ fn prefs_set(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    // The OS sign-in item first: if the OS refuses, nothing changes and the
+    // switch keeps showing what's really set, so the user can try again.
+    if old.start_at_login != prefs.start_at_login {
+        system::sync_autostart(&app, prefs.start_at_login)
+            .map_err(|_| "Couldn't change start at sign-in".to_string())?;
+    }
     let mut errors = apply(&app, &prefs);
     // A changed global shortcut that another app holds: keep the old one working.
     let (prefs, reverted) = system::revert_taken(&old, prefs, &errors);
@@ -124,9 +130,15 @@ fn prefs_set(
             errors.insert(id, ShortcutError::Taken);
         }
     }
-    prefs::save(&state.path, &prefs).map_err(|_| "couldn't save".to_string())?;
-    if old.start_at_login != prefs.start_at_login {
-        system::sync_autostart(&app, prefs.start_at_login);
+    if prefs::save(&state.path, &prefs).is_err() {
+        // Not saved: put the running app back as it was (tray, shortcuts,
+        // theme, sign-in item), so it matches what's stored.
+        let restored = apply(&app, &old);
+        if old.start_at_login != prefs.start_at_login {
+            let _ = system::sync_autostart(&app, old.start_at_login);
+        }
+        *state.errors.lock().unwrap_or_else(|e| e.into_inner()) = restored;
+        return Err("couldn't save".into());
     }
     *state.prefs.lock().unwrap_or_else(|e| e.into_inner()) = prefs;
     *state.errors.lock().unwrap_or_else(|e| e.into_inner()) = errors;
@@ -182,15 +194,21 @@ pub fn run() {
         ))
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
-                let state = w.app_handle().state::<PrefsState>();
+                let app = w.app_handle();
+                let state = app.state::<PrefsState>();
                 let keep = state
                     .prefs
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .keep_running;
-                if keep {
+                // Hide to the tray only when there is a tray to come back from.
+                if keep && system::has_tray(app) {
                     api.prevent_close();
                     let _ = w.hide();
+                } else if vault::close_would_lose_key(app) {
+                    // Closing quits: not while the only copy of a new key is in memory.
+                    api.prevent_close();
+                    let _ = app.emit("kit-required", ());
                 }
             }
         })
@@ -206,6 +224,7 @@ pub fn run() {
             vault::vault_lock,
             vault::vault_touch,
             vault::kit_saved,
+            vault::kit_key,
             vault::password_strength,
             vault::workspace,
             vault::rename_vault,
@@ -235,19 +254,23 @@ pub fn run() {
             let handle = app.handle().clone();
             let path = prefs_path(&handle)?;
             let (prefs, first_run) = prefs::load_or_init(&path);
-            app.manage(StartState {
-                // Started at sign-in: stay in the tray (only if there is one).
-                hidden: prefs.keep_running && std::env::args().any(|a| a == "--hidden"),
-                shown: AtomicBool::new(false),
-            });
             app.manage(system::GlobalMap::default());
             if system::should_enable_autostart(first_run, cfg!(debug_assertions))
                 && prefs.start_at_login
+                && let Err(e) = system::sync_autostart(&handle, true)
             {
-                system::sync_autostart(&handle, true);
+                eprintln!("Drakos start at sign-in: {e}");
             }
-            window::prepare(&handle, &prefs);
             let errors = apply(&handle, &prefs);
+            app.manage(StartState {
+                // Started at sign-in: stay in the tray, but only if the tray
+                // came up; otherwise there'd be no way back to the window.
+                hidden: prefs.keep_running
+                    && system::has_tray(&handle)
+                    && std::env::args().any(|a| a == "--hidden"),
+                shown: AtomicBool::new(false),
+            });
+            window::prepare(&handle, &prefs);
             app.manage(PrefsState {
                 path,
                 prefs: Mutex::new(prefs),
@@ -263,6 +286,14 @@ pub fn run() {
                 drakos_platform::clipboard::Clipboard::new(),
             ));
             vault::start_ticker(handle.clone());
+            // Lock as the machine suspends, where the OS says so (the ticker's
+            // clock check covers the rest).
+            let on_sleep = handle.clone();
+            drakos_platform::sleep::on_suspend(move || {
+                let app = on_sleep.clone();
+                // Off the system's notification thread: the session may be busy.
+                std::thread::spawn(move || vault::on_suspend(&app));
+            });
             let endpoint = Endpoint::for_current_user()?;
             tauri::async_runtime::spawn(async move {
                 match serve(endpoint, Arc::new(ipc_handler::AppIpc { session })).await {

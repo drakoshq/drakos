@@ -35,23 +35,44 @@ pub fn valid_name(name: &str) -> bool {
 enum Value {
     Ok(Zeroizing<String>),
     Unclosed,
+    /// Something other than spaces or a ` # comment` after the closing quote.
+    Trailing,
 }
 
-/// The value after `=`: quoted values are unquoted (`\n`, `\"`, `\\` escapes in
-/// double quotes), and an unquoted value loses a trailing ` # comment`.
+/// After a closing quote only spaces and a comment may follow.
+fn closed(out: Zeroizing<String>, after: &str) -> Value {
+    let after = after.trim_start();
+    if after.is_empty() || after.starts_with('#') {
+        Value::Ok(out)
+    } else {
+        Value::Trailing
+    }
+}
+
+/// The value after `=`: quoted values are unquoted (`\n`, `\r`, `\t`, `\"` and
+/// `\\` escapes in double quotes; any other backslash is kept as typed), and
+/// an unquoted value loses a trailing ` # comment`.
 fn value(raw: &str) -> Value {
+    // `KEY= # note` is a comment, not the value "# note"; `KEY=#x` is a value.
+    if raw.starts_with(char::is_whitespace) && raw.trim_start().starts_with('#') {
+        return Value::Ok(Zeroizing::new(String::new()));
+    }
     let raw = raw.trim_start();
     if let Some(rest) = raw.strip_prefix('"') {
         let mut out = Zeroizing::new(String::with_capacity(rest.len()));
-        let mut chars = rest.chars();
-        while let Some(c) = chars.next() {
+        let mut chars = rest.char_indices();
+        while let Some((i, c)) = chars.next() {
             match c {
-                '"' => return Value::Ok(out),
+                '"' => return closed(out, &rest[i + 1..]),
                 '\\' => match chars.next() {
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some(other) => out.push(other),
+                    Some((_, 'n')) => out.push('\n'),
+                    Some((_, 'r')) => out.push('\r'),
+                    Some((_, 't')) => out.push('\t'),
+                    Some((_, q @ ('"' | '\\'))) => out.push(q),
+                    Some((_, other)) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
                     None => return Value::Unclosed,
                 },
                 c => out.push(c),
@@ -61,7 +82,7 @@ fn value(raw: &str) -> Value {
     }
     if let Some(rest) = raw.strip_prefix('\'') {
         return match rest.find('\'') {
-            Some(end) => Value::Ok(Zeroizing::new(rest[..end].to_string())),
+            Some(end) => closed(Zeroizing::new(rest[..end].to_string()), &rest[end + 1..]),
             None => Value::Unclosed,
         };
     }
@@ -122,6 +143,11 @@ pub fn parse(text: &str) -> Parsed {
             Value::Unclosed => {
                 out.errors
                     .push(err(format!("Line {line}: missing closing quote")));
+                continue;
+            }
+            Value::Trailing => {
+                out.errors
+                    .push(err(format!("Line {line}: text after the closing quote")));
                 continue;
             }
         };

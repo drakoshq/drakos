@@ -327,6 +327,120 @@ fn backup_is_a_working_vault() {
 }
 
 #[test]
+fn a_stale_store_cannot_overwrite_newer_rows() {
+    let (_d, path) = vault();
+    let (mut store, u, sk) = Store::create(&path, PW, KDF).unwrap();
+    store.write(&u, &[put(1, "v1")]).unwrap();
+    drop(store);
+    let open = || {
+        let s = Store::open(&path).unwrap();
+        let u = s.unlock(PW, &sk).unwrap();
+        s.read_all(&u).unwrap();
+        (s, u)
+    };
+    let (mut a, ua) = open();
+    let (mut b, ub) = open();
+    a.write(&ua, &[put(1, "from a")]).unwrap();
+    // B read before A wrote: its write is refused, not saved over A's.
+    assert_eq!(
+        b.write(&ub, &[put(1, "from b")]).unwrap_err(),
+        VaultError::Conflict
+    );
+    assert_eq!(read(&path, PW, &sk).unwrap()[0].2, "from a");
+    // After reading again, B can write.
+    b.read_all(&ub).unwrap();
+    b.write(&ub, &[put(1, "from b")]).unwrap();
+    assert_eq!(read(&path, PW, &sk).unwrap()[0].2, "from b");
+}
+
+#[test]
+fn creation_leaves_no_staging_file_and_recovers_from_one() {
+    let (dir, path) = vault();
+    let staging = dir.path().join("vault.drakos.creating");
+    // A crash during an earlier creation left a half-made file behind.
+    std::fs::write(&staging, b"half made").unwrap();
+    let (store, u, sk) = Store::create(&path, PW, KDF).unwrap();
+    assert!(!staging.exists());
+    store.read_all(&u).unwrap();
+    drop(store);
+    assert!(read(&path, PW, &sk).unwrap().is_empty());
+    // An unpublished vault never appears at the final path, and its file goes.
+    let other = dir.path().join("other.drakos");
+    let (staged, _, _) =
+        Store::create_staged(&other, PW, KDF, Box::new(drakos_core::crypto::OsRandom)).unwrap();
+    assert!(!other.exists());
+    drop(staged);
+    assert!(!other.exists());
+    assert!(!dir.path().join("other.drakos.creating").exists());
+}
+
+#[test]
+fn each_manifest_entry_matches_exactly_one_row() {
+    let (_d, path) = vault();
+    let (mut store, u, sk) = Store::create(&path, PW, KDF).unwrap();
+    store.write(&u, &[put(1, "one"), put(2, "two")]).unwrap();
+    drop(store);
+    // Rebuild `rows` without its key, repeat row 1 and drop row 2: the count
+    // still matches the manifest.
+    sql(&path, |c| {
+        c.execute_batch(&format!(
+            "CREATE TABLE r2 (id BLOB, version INTEGER, blob BLOB);
+             INSERT INTO r2 SELECT * FROM rows;
+             DROP TABLE rows;
+             ALTER TABLE r2 RENAME TO rows;
+             INSERT INTO rows SELECT * FROM rows WHERE id = x'{one}';
+             DELETE FROM rows WHERE id = x'{two}';",
+            one = "01".repeat(16),
+            two = "02".repeat(16),
+        ))
+        .unwrap();
+    });
+    assert_eq!(read(&path, PW, &sk).unwrap_err(), VaultError::Corrupt);
+}
+
+#[test]
+fn a_write_the_file_silently_skips_is_refused() {
+    let (_d, path) = vault();
+    let (store, _, sk) = Store::create(&path, PW, KDF).unwrap();
+    drop(store);
+    sql(&path, |c| {
+        c.execute_batch(
+            "CREATE TRIGGER skip BEFORE UPDATE ON header BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    });
+    let mut store = Store::open(&path).unwrap();
+    let u = store.unlock(PW, &sk).unwrap();
+    store.read_all(&u).unwrap();
+    assert_eq!(
+        store.write(&u, &[put(1, "lost")]).unwrap_err(),
+        VaultError::Corrupt
+    );
+    drop(store);
+    // Nothing landed: the row write was rolled back with the manifest.
+    assert!(read(&path, PW, &sk).unwrap().is_empty());
+}
+
+#[test]
+fn a_blocked_backup_gives_up() {
+    let (dir, path) = vault();
+    let (store, _, _) = Store::create(&path, PW, KDF).unwrap();
+    let dest = dir.path().join("copy.drakos");
+    let holder = rusqlite::Connection::open(&dest).unwrap();
+    holder
+        .execute_batch("CREATE TABLE t (x); BEGIN EXCLUSIVE; INSERT INTO t VALUES (1);")
+        .unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        store
+            .backup_within(&dest, std::time::Duration::from_millis(300))
+            .unwrap_err(),
+        VaultError::Busy
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
 fn debug_never_shows_keys() {
     let (_d, path) = vault();
     let (store, u, sk) = Store::create(&path, PW, KDF).unwrap();
@@ -415,7 +529,7 @@ fn format_kat() {
     };
     let id16 = |v: Vec<u8>| -> [u8; 16] { v.try_into().unwrap() };
     let (vault_id, salt) = (id16(col("vault_id")), id16(col("salt")));
-    let unlock = derive_unlock_key(PW, &typed, &salt, &vault_id, KdfParams::FLOOR);
+    let unlock = derive_unlock_key(PW, &typed, &salt, &vault_id, KdfParams::FLOOR).unwrap();
     let keyset = open(
         &unlock,
         &vault_id,

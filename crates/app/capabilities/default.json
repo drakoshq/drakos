@@ -17,6 +17,7 @@
     "allow-vault-lock",
     "allow-vault-touch",
     "allow-kit-saved",
+    "allow-kit-key",
     "allow-password-strength",
     "allow-workspace",
     "allow-rename-vault",

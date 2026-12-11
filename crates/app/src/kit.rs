@@ -12,8 +12,16 @@ const STEPS: [&str; 3] = [
 ];
 
 /// A PDF string in WinAnsi: Latin-1 characters as octal escapes, others as `?`.
+#[cfg(test)]
 fn pdf_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+    let mut out = String::new();
+    push_pdf_string(&mut out, s);
+    out
+}
+
+/// Append `s` as a PDF string straight into `out`, so the Secret Key is never
+/// copied into a buffer that isn't wiped.
+fn push_pdf_string(out: &mut String, s: &str) {
     out.push('(');
     for c in s.chars() {
         match c {
@@ -29,7 +37,6 @@ fn pdf_string(s: &str) -> String {
         }
     }
     out.push(')');
-    out
 }
 
 /// `2026-12-10T15:12:00Z` → `10 December 2026`.
@@ -56,12 +63,14 @@ fn long_date(iso: &str) -> String {
 }
 
 pub fn pdf(vault_name: &str, created_at: &str, secret_key: &str) -> Zeroizing<Vec<u8>> {
-    let mut content = Zeroizing::new(String::new());
+    // Sized up front so it never reallocates and leaves an unwiped copy behind.
+    let mut content = Zeroizing::new(String::with_capacity(16 * 1024));
     let mut text = |font: &str, size: u32, y: u32, s: &str| {
-        let _ = writeln!(
-            content,
-            "BT /{font} {size} Tf 64 {y} Td {} Tj ET",
-            pdf_string(s)
+        let _ = write!(content, "BT /{font} {size} Tf 64 {y} Td ");
+        push_pdf_string(&mut content, s);
+        content.push_str(
+            " Tj ET
+",
         );
     };
     text("F1", 24, 760, "Drakos Emergency Kit");
@@ -95,7 +104,8 @@ pub fn pdf(vault_name: &str, created_at: &str, secret_key: &str) -> Zeroizing<Ve
         "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>"
             .to_string(),
     ];
-    let mut out = Zeroizing::new(Vec::with_capacity(4096));
+    // Room for the content and the fixed objects: no reallocation, no stray copy.
+    let mut out = Zeroizing::new(Vec::with_capacity(content.len() + 4096));
     out.extend_from_slice(b"%PDF-1.4\n");
     let mut offsets = Vec::with_capacity(6);
     for (i, body) in objects.iter().enumerate() {

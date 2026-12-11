@@ -79,6 +79,13 @@ pub enum CryptoError {
     Tampered,
 }
 
+/// Argon2 couldn't get its working memory.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KdfError {
+    #[error("not enough memory to derive the key")]
+    NoMemory,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeyFormatError {
     #[error("that isn't a Secret Key")]
@@ -132,12 +139,10 @@ impl SecretKey {
 
     /// Accepts any case, spaces and dashes. Rejects other characters and a bad checksum.
     pub fn parse(s: &str) -> Result<Self, KeyFormatError> {
-        let clean: Zeroizing<String> = Zeroizing::new(
-            s.chars()
-                .filter(|c| !c.is_whitespace() && *c != '-')
-                .collect::<String>()
-                .to_ascii_uppercase(),
-        );
+        // One buffer, uppercased in place, so no unwiped copy of the key is left behind.
+        let mut clean: Zeroizing<String> = Zeroizing::new(String::with_capacity(s.len()));
+        clean.extend(s.chars().filter(|c| !c.is_whitespace() && *c != '-'));
+        clean.make_ascii_uppercase();
         let body = clean
             .strip_prefix(SK_PREFIX)
             .ok_or(KeyFormatError::Invalid)?;
@@ -228,13 +233,19 @@ impl KdfParams {
     }
 }
 
-fn argon2id(password: &[u8], salt: &[u8; 16], kdf: KdfParams) -> Zeroizing<[u8; 32]> {
-    let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(32)).expect("KdfParams were checked");
+/// The inputs are fixed-size and the settings bounded, so the one way this can
+/// fail is Argon2 not getting its working memory.
+fn argon2id(
+    password: &[u8],
+    salt: &[u8; 16],
+    kdf: KdfParams,
+) -> Result<Zeroizing<[u8; 32]>, KdfError> {
+    let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(32)).map_err(|_| KdfError::NoMemory)?;
     let mut out = Zeroizing::new([0u8; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(password, salt, out.as_mut())
-        .expect("argon2 inputs are fixed-size");
-    out
+        .map_err(|_| KdfError::NoMemory)?;
+    Ok(out)
 }
 
 fn hkdf32(salt: &[u8], ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
@@ -253,27 +264,41 @@ pub fn derive_unlock_key(
     salt: &[u8; 16],
     vault_id: &[u8; 16],
     kdf: KdfParams,
-) -> Key32 {
+) -> Result<Key32, KdfError> {
     let nfc: Zeroizing<String> = Zeroizing::new(password.nfc().collect());
-    let k_pw = argon2id(nfc.as_bytes(), salt, kdf);
+    let k_pw = argon2id(nfc.as_bytes(), salt, kdf)?;
     let k_sk = hkdf32(vault_id, &sk.0, b"drakos/secret-key/v1");
     let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(k_pw.as_ref());
     ikm[32..].copy_from_slice(k_sk.as_ref());
-    Key32(*hkdf32(vault_id, ikm.as_ref(), b"drakos/unlock/v1"))
+    Ok(Key32(*hkdf32(vault_id, ikm.as_ref(), b"drakos/unlock/v1")))
 }
 
 /// Start at 256 MiB and halve memory until one derivation fits the budget,
-/// never going below the floor.
-pub fn tune_kdf(budget: Duration) -> KdfParams {
+/// never going below the floor. Memory the system can't give also halves it;
+/// only the floor failing is an error.
+pub fn tune_kdf(budget: Duration) -> Result<KdfParams, KdfError> {
+    tune_kdf_with(budget, |kdf| {
+        let started = std::time::Instant::now();
+        argon2id(b"drakos tuning", &[0u8; 16], kdf)?;
+        Ok(started.elapsed())
+    })
+}
+
+/// `tune_kdf` with the derivation passed in, so the halving can be tested.
+#[doc(hidden)]
+pub fn tune_kdf_with(
+    budget: Duration,
+    mut run: impl FnMut(KdfParams) -> Result<Duration, KdfError>,
+) -> Result<KdfParams, KdfError> {
     let mut kdf = KdfParams::START;
     loop {
-        let started = std::time::Instant::now();
-        let _ = argon2id(b"drakos tuning", &[0u8; 16], kdf);
-        if started.elapsed() <= budget || kdf.m_kib / 2 < KdfParams::FLOOR.m_kib {
-            return kdf;
+        let at_floor = kdf.m_kib / 2 < KdfParams::FLOOR.m_kib;
+        match run(kdf) {
+            Ok(took) if took <= budget || at_floor => return Ok(kdf),
+            Err(e) if at_floor => return Err(e),
+            _ => kdf.m_kib /= 2,
         }
-        kdf.m_kib /= 2;
     }
 }
 

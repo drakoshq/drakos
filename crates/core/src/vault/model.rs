@@ -472,7 +472,10 @@ impl Vault {
         password: &str,
         kdf: KdfParams,
     ) -> Result<(Vault, SecretKey), VaultError> {
-        let (mut store, unlocked, sk) = Store::create(path, password, kdf)?;
+        // Built under a staging name and published only once its first records
+        // are written: a failure leaves no half-made vault at `path`.
+        let (mut store, unlocked, sk) =
+            Store::create_staged(path, password, kdf, Box::new(crypto::OsRandom))?;
         let now = now_iso();
         let meta = Meta {
             vault_name: DEFAULT_VAULT_NAME.into(),
@@ -496,6 +499,7 @@ impl Vault {
             .collect::<Result<_, _>>()
             .map_err(|_| VaultError::Corrupt)?;
         store.write(&unlocked, &changes)?;
+        let store = store.publish()?;
         let vault = Vault {
             store,
             unlocked,
@@ -813,37 +817,23 @@ impl Vault {
         }
         // Newest first; within one environment the list order is the truth.
         items.sort_by(|a, b| b.0.at.cmp(&a.0.at).then(b.1.cmp(&a.1)));
-        let mut history: Vec<HistoryEntry> = Vec::new();
-        for (v, index, env) in items {
-            let current = s.values.get(&env).is_some_and(|all| all.len() == index + 1);
-            let r = VersionRef {
-                env,
-                index,
-                current,
-            };
-            match history.last_mut() {
-                Some(h)
-                    if h.at == v.at
-                        && h.kind == v.kind
-                        && h.by == v.by
-                        && h.site == v.source
-                        && !h.envs.contains(&env) =>
-                {
-                    h.envs.push(env);
-                    h.envs.sort();
-                    h.versions.push(r);
-                    h.versions.sort_by_key(|r| r.env);
-                }
-                _ => history.push(HistoryEntry {
-                    kind: v.kind,
-                    by: v.by,
-                    envs: vec![env],
-                    site: v.source.clone(),
-                    at: v.at.clone(),
-                    versions: vec![r],
-                }),
-            }
-        }
+        // One entry per edit: every write today touches one environment, so two
+        // entries that look alike (same second, actor and kind) are still two edits.
+        let history: Vec<HistoryEntry> = items
+            .into_iter()
+            .map(|(v, index, env)| HistoryEntry {
+                kind: v.kind,
+                by: v.by,
+                envs: vec![env],
+                site: v.source.clone(),
+                at: v.at.clone(),
+                versions: vec![VersionRef {
+                    env,
+                    index,
+                    current: s.values.get(&env).is_some_and(|all| all.len() == index + 1),
+                }],
+            })
+            .collect();
         Ok(SecretDetail {
             name: s.name.clone(),
             path: path.to_vec(),
@@ -884,13 +874,14 @@ impl Vault {
             .collect())
     }
 
-    pub fn preview_env(&self, path: &[String], text: &str) -> EnvPreview {
+    /// A line replaces a value only when the secret already has one in `env`.
+    pub fn preview_env(&self, path: &[String], env: Env, text: &str) -> EnvPreview {
         let parsed = dotenv::parse(text);
         let existing: HashSet<&str> = match self.find(path) {
             Ok(p) => self
                 .secrets
                 .iter()
-                .filter(|s| s.project == p.id)
+                .filter(|s| s.project == p.id && s.has(env))
                 .map(|s| s.name.as_str())
                 .collect(),
             Err(_) => HashSet::new(),

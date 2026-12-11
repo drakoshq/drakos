@@ -4,9 +4,11 @@
 //! row id and its version. A sealed manifest lists every row and its version,
 //! so a deleted, added or replayed row is caught, not silently skipped.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -39,6 +41,18 @@ pub enum VaultError {
     NotAVault,
     #[error("Made by a newer version of Drakos")]
     NewerFormat,
+    #[error("Not enough memory to unlock the vault")]
+    NoMemory,
+    #[error("The vault was changed elsewhere. Lock and unlock it, then try again")]
+    Conflict,
+    #[error("The vault file is busy. Try again")]
+    Busy,
+}
+
+impl From<crypto::KdfError> for VaultError {
+    fn from(_: crypto::KdfError) -> Self {
+        VaultError::NoMemory
+    }
 }
 
 impl From<crypto::KeyFormatError> for VaultError {
@@ -104,11 +118,55 @@ impl fmt::Debug for Unlocked {
 }
 
 pub struct Store {
+    // Declared first so the connection closes before `staged` removes its file.
     conn: Connection,
     header: Header,
     keyset: Vec<u8>,
     vault_keys: Vec<u8>,
     rng: Box<dyn Random>,
+    /// The row versions this store last read or wrote. A write is refused when
+    /// the file no longer matches, so a stale view can't overwrite newer rows.
+    seen: RefCell<Option<Manifest>>,
+    /// Set while a new vault is being built next to its final path.
+    staged: Option<Staged>,
+}
+
+/// A vault being created. It lives at `<path>.creating` until `publish` moves
+/// it into place, so a failed creation never leaves a half-made vault behind.
+struct Staged {
+    tmp: PathBuf,
+    dest: PathBuf,
+}
+
+fn staging_path(dest: &Path) -> PathBuf {
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(".creating");
+    dest.with_file_name(name)
+}
+
+fn remove_staged(tmp: &Path) {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut p = tmp.as_os_str().to_os_string();
+        p.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(p));
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        remove_staged(&self.tmp);
+    }
+}
+
+/// Put the finished file at `dest` without ever replacing an existing one.
+fn publish_file(tmp: &Path, dest: &Path) -> Result<(), VaultError> {
+    match std::fs::hard_link(tmp, dest) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(VaultError::Io),
+        // File systems without hard links: rename, after checking nothing is there.
+        Err(_) if !dest.exists() => std::fs::rename(tmp, dest).map_err(|_| VaultError::Io),
+        Err(_) => Err(VaultError::Io),
+    }
 }
 
 fn public_of(sk: &Key32) -> [u8; 32] {
@@ -129,6 +187,15 @@ fn split(v: &[u8]) -> Option<(Key32, Key32)> {
     let a: [u8; 32] = v[..32].try_into().ok()?;
     let b: [u8; 32] = v[32..].try_into().ok()?;
     Some((Key32::from_bytes(a), Key32::from_bytes(b)))
+}
+
+/// One affected row, or the schema isn't the one this code wrote.
+fn one(n: usize) -> Result<(), VaultError> {
+    if n == 1 {
+        Ok(())
+    } else {
+        Err(VaultError::Corrupt)
+    }
 }
 
 fn pragmas(conn: &Connection) -> Result<(), VaultError> {
@@ -194,6 +261,18 @@ impl Store {
         path: &Path,
         password: &str,
         kdf: KdfParams,
+        rng: Box<dyn Random>,
+    ) -> Result<(Store, Unlocked, SecretKey), VaultError> {
+        let (store, unlocked, sk) = Self::create_staged(path, password, kdf, rng)?;
+        Ok((store.publish()?, unlocked, sk))
+    }
+
+    /// Build a new vault at `<path>.creating`. Write its first records, then
+    /// `publish` it. Dropping it unpublished removes the file.
+    pub fn create_staged(
+        path: &Path,
+        password: &str,
+        kdf: KdfParams,
         mut rng: Box<dyn Random>,
     ) -> Result<(Store, Unlocked, SecretKey), VaultError> {
         if !kdf.is_allowed() {
@@ -219,7 +298,7 @@ impl Store {
             account_pk: public_of(&account_sk),
             inbox_pk: public_of(&inbox_sk),
         };
-        let unlock_key = derive_unlock_key(password, &sk, &salt, &vault_id, kdf);
+        let unlock_key = derive_unlock_key(password, &sk, &salt, &vault_id, kdf)?;
         let keyset = crypto::seal_with(
             r,
             &unlock_key,
@@ -248,8 +327,17 @@ impl Store {
             &encode_manifest(&Manifest::new()),
         );
 
-        let mut conn = Connection::open(path).map_err(sql_err)?;
-        pragmas(&conn)?;
+        // Only an earlier failed creation leaves this file; it was never a vault.
+        let tmp = staging_path(path);
+        remove_staged(&tmp);
+        let staged = Staged {
+            tmp: tmp.clone(),
+            dest: path.to_path_buf(),
+        };
+        let mut conn = Connection::open(&tmp).map_err(sql_err)?;
+        // Rollback journal while staging: the finished file is one file to move.
+        conn.pragma_update(None, "secure_delete", "ON")
+            .map_err(sql_err)?;
         let tx = conn.transaction().map_err(sql_err)?;
         tx.execute_batch(
             "CREATE TABLE header (
@@ -306,10 +394,47 @@ impl Store {
                 keyset,
                 vault_keys,
                 rng,
+                seen: RefCell::new(Some(Manifest::new())),
+                staged: Some(staged),
             },
             unlocked,
             sk,
         ))
+    }
+
+    /// Move a staged vault to its final path (never over an existing file) and
+    /// reopen it there. A store that isn't staged is returned as it is.
+    pub fn publish(mut self) -> Result<Store, VaultError> {
+        let Some(staged) = self.staged.take() else {
+            return Ok(self);
+        };
+        let Store {
+            conn,
+            header,
+            keyset,
+            vault_keys,
+            rng,
+            seen,
+            staged: _,
+        } = self;
+        conn.close().map_err(|(_, e)| sql_err(e))?;
+        publish_file(&staged.tmp, &staged.dest)?;
+        let conn = Connection::open_with_flags(
+            &staged.dest,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(sql_err)?;
+        pragmas(&conn)?;
+        drop(staged); // removes the staging name; the vault keeps its own
+        Ok(Store {
+            conn,
+            header,
+            keyset,
+            vault_keys,
+            rng,
+            seen,
+            staged: None,
+        })
     }
 
     /// Open an existing vault and read its header. Nothing is decrypted.
@@ -397,6 +522,8 @@ impl Store {
             keyset,
             vault_keys,
             rng: Box::new(OsRandom),
+            seen: RefCell::new(None),
+            staged: None,
         })
     }
 
@@ -407,7 +534,7 @@ impl Store {
     /// Both halves are needed. A wrong password and a wrong Secret Key look the same.
     pub fn unlock(&self, password: &str, sk: &SecretKey) -> Result<Unlocked, VaultError> {
         let h = &self.header;
-        let unlock_key = derive_unlock_key(password, sk, &h.salt, &h.vault_id, h.kdf);
+        let unlock_key = derive_unlock_key(password, sk, &h.salt, &h.vault_id, h.kdf)?;
         let keyset = crypto::open(
             &unlock_key,
             &h.vault_id,
@@ -464,12 +591,14 @@ impl Store {
         decode_manifest(&plain)
     }
 
-    /// Every row, decrypted. Any damaged, replayed, added or missing row fails the whole read.
+    /// Every row, decrypted. Any damaged, replayed, added, repeated or missing
+    /// row fails the whole read. The manifest and rows come from one snapshot.
     pub fn read_all(&self, u: &Unlocked) -> Result<Vec<Row>, VaultError> {
         self.check(u)?;
-        let manifest = self.manifest(&self.conn, u)?;
-        let mut stmt = self
-            .conn
+        let tx = self.conn.unchecked_transaction().map_err(sql_err)?;
+        let manifest = self.manifest(&tx, u)?;
+        let mut unmatched = manifest.clone();
+        let mut stmt = tx
             .prepare("SELECT id, version, blob FROM rows ORDER BY id")
             .map_err(sql_err)?;
         let rows = stmt
@@ -486,7 +615,8 @@ impl Store {
             let (id, version, blob) = row.map_err(sql_err)?;
             let id = blob16(id)?;
             let version = version_of(version)?;
-            if manifest.get(&id) != Some(&version) {
+            // Each manifest entry matches exactly one row.
+            if unmatched.remove(&id) != Some(version) {
                 return Err(VaultError::Corrupt);
             }
             let plain = crypto::open(
@@ -500,9 +630,10 @@ impl Store {
             .map_err(|_| VaultError::Corrupt)?;
             out.push((id, version, plain));
         }
-        if out.len() != manifest.len() {
+        if !unmatched.is_empty() {
             return Err(VaultError::Corrupt);
         }
+        *self.seen.borrow_mut() = Some(manifest);
         Ok(out)
     }
 
@@ -524,6 +655,10 @@ impl Store {
         )
         .map_err(|_| VaultError::Corrupt)?;
         let mut manifest = decode_manifest(&plain)?;
+        // Writes are built from what this store last read; refuse if that's stale.
+        if self.seen.borrow().as_ref() != Some(&manifest) {
+            return Err(VaultError::Conflict);
+        }
         for change in changes {
             match change {
                 Change::Put { id, plaintext } => {
@@ -538,12 +673,13 @@ impl Store {
                         plaintext,
                     );
                     let version_sql = i64::try_from(version).map_err(|_| VaultError::Corrupt)?;
-                    tx.execute(
-                        "INSERT INTO rows (id, version, blob) VALUES (?1, ?2, ?3)
-                         ON CONFLICT(id) DO UPDATE SET version = excluded.version, blob = excluded.blob",
-                        rusqlite::params![id.as_slice(), version_sql, blob],
-                    )
-                    .map_err(sql_err)?;
+                    one(tx
+                        .execute(
+                            "INSERT INTO rows (id, version, blob) VALUES (?1, ?2, ?3)
+                             ON CONFLICT(id) DO UPDATE SET version = excluded.version, blob = excluded.blob",
+                            rusqlite::params![id.as_slice(), version_sql, blob],
+                        )
+                        .map_err(sql_err)?)?;
                     manifest.insert(*id, version);
                 }
                 Change::Delete { id } => {
@@ -551,8 +687,9 @@ impl Store {
                     if manifest.remove(id).is_none() {
                         return Err(VaultError::Corrupt);
                     }
-                    tx.execute("DELETE FROM rows WHERE id = ?1", [id.as_slice()])
-                        .map_err(sql_err)?;
+                    one(tx
+                        .execute("DELETE FROM rows WHERE id = ?1", [id.as_slice()])
+                        .map_err(sql_err)?)?;
                 }
             }
         }
@@ -565,17 +702,40 @@ impl Store {
             Purpose::Manifest,
             &encode_manifest(&manifest),
         );
-        tx.execute("UPDATE header SET manifest = ?1 WHERE id = 1", [sealed])
-            .map_err(sql_err)?;
-        tx.commit().map_err(sql_err)
+        one(tx
+            .execute("UPDATE header SET manifest = ?1 WHERE id = 1", [sealed])
+            .map_err(sql_err)?)?;
+        tx.commit().map_err(sql_err)?;
+        *self.seen.borrow_mut() = Some(manifest);
+        Ok(())
     }
 
-    /// Copy the encrypted file to `dest` with SQLite's online backup.
+    /// Copy the encrypted file to `dest` with SQLite's online backup. Gives up
+    /// with `Busy` if the copy stays blocked, so the caller isn't held forever.
     pub fn backup_to(&self, dest: &Path) -> Result<(), VaultError> {
+        self.backup_within(dest, Duration::from_secs(10))
+    }
+
+    #[doc(hidden)]
+    pub fn backup_within(&self, dest: &Path, limit: Duration) -> Result<(), VaultError> {
+        use rusqlite::backup::{Backup, StepResult};
         let mut out = Connection::open(dest).map_err(sql_err)?;
-        let backup = rusqlite::backup::Backup::new(&self.conn, &mut out).map_err(sql_err)?;
-        backup
-            .run_to_completion(256, std::time::Duration::from_millis(0), None)
-            .map_err(sql_err)
+        // This loop does the waiting, against `limit`; no per-step busy wait.
+        out.busy_timeout(Duration::ZERO).map_err(sql_err)?;
+        let backup = Backup::new(&self.conn, &mut out).map_err(sql_err)?;
+        let deadline = Instant::now() + limit;
+        loop {
+            match backup.step(256).map_err(sql_err)? {
+                StepResult::Done => return Ok(()),
+                StepResult::More => {}
+                StepResult::Busy | StepResult::Locked => {
+                    if Instant::now() >= deadline {
+                        return Err(VaultError::Busy);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => return Err(VaultError::Io),
+            }
+        }
     }
 }

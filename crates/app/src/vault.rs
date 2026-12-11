@@ -48,6 +48,8 @@ pub enum SessionError {
     NoSecretKey,
     #[error("Clipboard not available")]
     Clipboard,
+    #[error("Save the Emergency Kit or copy the Secret Key first")]
+    KitNotSaved,
     #[error("{0}")]
     Model(ModelError),
 }
@@ -104,6 +106,11 @@ pub struct VaultSession {
     /// then the new key may be the only copy: no auto-lock, and a manual lock
     /// keeps it for this run.
     kit_pending: bool,
+    /// The Kit was written to a file or the key copied out: a copy exists
+    /// outside this process. Confirming the Kit needs this.
+    key_saved_elsewhere: bool,
+    /// The OS keychain took the new key, so a restart on this device can unlock.
+    key_in_keychain: bool,
     last_active: Instant,
     locked_at: String,
     name_hint: Option<String>,
@@ -123,6 +130,8 @@ impl VaultSession {
             vault: None,
             fresh_key: None,
             kit_pending: false,
+            key_saved_elsewhere: false,
+            key_in_keychain: false,
             last_active: Instant::now(),
             locked_at: drakos_core::vault::model::now_iso(),
             name_hint,
@@ -195,12 +204,14 @@ impl VaultSession {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|_| VaultError::Io)?;
         }
-        let kdf = self
-            .kdf
-            .unwrap_or_else(|| crypto::tune_kdf(Duration::from_secs(1)));
+        let kdf = match self.kdf {
+            Some(k) => k,
+            None => crypto::tune_kdf(Duration::from_secs(1)).map_err(VaultError::from)?,
+        };
         let (vault, sk) = Vault::create(&self.path, password, kdf)?;
         let shown = Zeroizing::new(sk.display());
-        self.keys.set(&hex(&vault.header().vault_id), &shown);
+        self.key_in_keychain = self.keys.set(&hex(&vault.header().vault_id), &shown);
+        self.key_saved_elsewhere = false;
         self.write_label(vault.name());
         self.vault = Some(vault);
         self.fresh_key = Some(shown.clone());
@@ -260,9 +271,50 @@ impl VaultSession {
         }
     }
 
-    /// The user confirmed they saved the Emergency Kit.
-    pub fn kit_saved(&mut self) {
+    /// The user confirmed they saved the Emergency Kit. Refused until the Kit
+    /// was written to a file or the key copied: the checkbox alone isn't a copy.
+    pub fn kit_saved(&mut self) -> Result<(), SessionError> {
+        if self.kit_pending && !self.key_saved_elsewhere {
+            return Err(SessionError::KitNotSaved);
+        }
         self.kit_pending = false;
+        Ok(())
+    }
+
+    /// The Kit PDF was written to a file (from setup or Settings): it's saved.
+    pub fn kit_written(&mut self) {
+        self.key_saved_elsewhere = true;
+        self.kit_pending = false;
+    }
+
+    /// The Secret Key was copied to the clipboard.
+    pub fn key_copied(&mut self) {
+        self.key_saved_elsewhere = true;
+    }
+
+    pub fn kit_pending(&self) -> bool {
+        self.kit_pending
+    }
+
+    /// The only copy of a new vault's Secret Key is in this process: quitting
+    /// now would leave a vault nobody can open.
+    pub fn key_at_risk(&self) -> bool {
+        self.kit_pending && !self.key_saved_elsewhere && !self.key_in_keychain
+    }
+
+    /// The new vault's key, for the Emergency Kit screen while it's pending.
+    pub fn pending_kit_key(&self) -> Result<Option<Zeroizing<String>>, SessionError> {
+        self.vault()?;
+        Ok(self.fresh_key.clone().filter(|_| self.kit_pending))
+    }
+
+    /// The system is suspending: lock now if the vault wants that.
+    pub fn suspending(&mut self) -> bool {
+        let wants = self
+            .vault
+            .as_ref()
+            .is_some_and(|v| v.settings().lock_on_sleep);
+        wants && !self.kit_pending && self.lock()
     }
 
     pub fn touch(&mut self, now: Instant) {
@@ -386,6 +438,8 @@ pub fn start_ticker(app: AppHandle) {
 pub struct StateView {
     state: VaultState,
     needs_secret_key: bool,
+    /// A new vault whose Emergency Kit isn't confirmed: show the Kit after unlock.
+    kit_pending: bool,
 }
 
 #[tauri::command(async)]
@@ -394,6 +448,7 @@ pub fn vault_state(state: State<'_, SessionState>) -> Res<StateView> {
     Ok(StateView {
         state: s.state(),
         needs_secret_key: s.needs_secret_key(),
+        kit_pending: s.kit_pending(),
     })
 }
 
@@ -468,8 +523,37 @@ pub fn vault_lock(app: AppHandle) -> Res<()> {
 /// The Emergency Kit screen's "Open vault": the user has saved the Kit.
 #[tauri::command(async)]
 pub fn kit_saved(state: State<'_, SessionState>) -> Res<()> {
-    state.get().kit_saved();
-    Ok(())
+    with(&state, |s| s.kit_saved())
+}
+
+/// The pending Emergency Kit's Secret Key, to show it again after an unlock.
+#[tauri::command(async)]
+pub fn kit_key(state: State<'_, SessionState>) -> Res<Option<String>> {
+    with(&state, |s| Ok(s.pending_kit_key()?.map(|k| k.to_string())))
+}
+
+/// Lock on suspend, before the machine sleeps (where the OS tells us).
+pub fn on_suspend(app: &AppHandle) {
+    let locked = app.state::<SessionState>().get().suspending();
+    if locked {
+        let _ = app.emit("locked", ());
+    }
+}
+
+/// Quit, unless the only copy of a new Secret Key would go with the app: then
+/// bring the window back to the Emergency Kit instead.
+pub fn quit_or_keep_key(app: &AppHandle) {
+    if app.state::<SessionState>().get().key_at_risk() {
+        crate::window::summon(app);
+        let _ = app.emit("kit-required", ());
+    } else {
+        app.exit(0);
+    }
+}
+
+/// Closing the window would end the app with the only copy of a new key.
+pub fn close_would_lose_key(app: &AppHandle) -> bool {
+    app.state::<SessionState>().get().key_at_risk()
 }
 
 #[tauri::command(async)]
@@ -518,23 +602,34 @@ pub fn show_vault_file(state: State<'_, SessionState>) -> Res<()> {
     reveal_in_folder(&path).map_err(|_| "Couldn't open the folder".to_string())
 }
 
+/// Runs off the main thread (the command is async), so waiting is fine.
 fn reveal_in_folder(path: &Path) -> std::io::Result<()> {
+    // Explorer's exit code is 1 even when it opens the folder: only starting counts.
     #[cfg(windows)]
-    let child = {
+    {
         let mut arg = std::ffi::OsString::from("/select,");
         arg.push(path);
-        std::process::Command::new("explorer").arg(arg).spawn()
-    };
-    #[cfg(target_os = "macos")]
-    let child = std::process::Command::new("open")
-        .arg("-R")
-        .arg(path)
-        .spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let child = std::process::Command::new("xdg-open")
-        .arg(path.parent().unwrap_or(path))
-        .spawn();
-    child.map(|_| ())
+        let mut child = std::process::Command::new("explorer").arg(arg).spawn()?;
+        let _ = child.wait();
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let status = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .status()?;
+        #[cfg(not(target_os = "macos"))]
+        let status = std::process::Command::new("xdg-open")
+            .arg(path.parent().unwrap_or(path))
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("the file manager reported a failure"))
+        }
+    }
 }
 
 #[tauri::command(async)]
@@ -629,6 +724,7 @@ pub fn copy_secret_key(state: State<'_, SessionState>, clip: State<'_, ClipState
     clip.0
         .copy_secret(&key, Duration::from_secs(u64::from(secs)))
         .map_err(|_| SessionError::Clipboard.to_string())?;
+    state.get().key_copied();
     Ok(Copied {
         clears_in_seconds: secs,
     })
@@ -641,9 +737,8 @@ pub fn preview_env(
     project: Vec<String>,
     env: Env,
 ) -> Res<EnvPreview> {
-    let _ = env;
     let text = Zeroizing::new(text);
-    with(&state, |s| Ok(s.vault()?.preview_env(&project, &text)))
+    with(&state, |s| Ok(s.vault()?.preview_env(&project, env, &text)))
 }
 
 #[derive(Deserialize)]
@@ -805,16 +900,73 @@ async fn save_with_dialog(
     Ok("saved".into())
 }
 
+/// `dest` is the live vault or one of its files (by any name that resolves to
+/// them): saving there would destroy the vault.
+fn is_vault_file(vault: &Path, dest: &Path) -> bool {
+    let canon = |p: &Path| std::fs::canonicalize(p).ok();
+    let Some(dir) = vault.parent().and_then(canon) else {
+        return false;
+    };
+    // The file may not exist yet: resolve its folder, keep its name.
+    let dest = canon(dest).or_else(|| {
+        let parent = canon(dest.parent()?)?;
+        Some(parent.join(dest.file_name()?))
+    });
+    let Some(dest) = dest else { return false };
+    let base = vault.file_name().unwrap_or_default().to_string_lossy();
+    dest.parent() == Some(dir.as_path())
+        && dest
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with(&*base))
+}
+
+/// Write a new owner-only file next to `dest`, then move it over `dest`: an
+/// existing file is replaced, never written through, and keeps no old permissions.
+fn write_private(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut tmp_name = dest.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = dest.with_file_name(tmp_name);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let result = opts.open(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    let result = result.and_then(|()| std::fs::rename(&tmp, dest));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn io_err() -> SessionError {
+    SessionError::Model(ModelError::Vault(VaultError::Io))
+}
+
 #[tauri::command]
 pub async fn save_emergency_kit(app: AppHandle, state: State<'_, SessionState>) -> Res<String> {
-    let pdf = with(&state, |s| s.kit())?;
+    let (pdf, vault) = with(&state, |s| Ok((s.kit()?, s.path().to_path_buf())))?;
+    let session = Arc::clone(&state.0);
     save_with_dialog(
         &app,
         ("PDF", &["pdf"]),
         "Drakos Emergency Kit.pdf".into(),
         move |path| {
-            std::fs::write(path, &*pdf)
-                .map_err(|_| SessionError::Model(ModelError::Vault(VaultError::Io)))
+            if is_vault_file(&vault, &path) {
+                return Err(SessionError::Model(ModelError::Vault(VaultError::Io)));
+            }
+            write_private(&path, &pdf).map_err(|_| io_err())?;
+            session
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .kit_written();
+            Ok(())
         },
     )
     .await
@@ -830,6 +982,9 @@ pub async fn export_backup(app: AppHandle, state: State<'_, SessionState>) -> Re
     );
     save_with_dialog(&app, ("Drakos vault", &["drakos"]), name, move |path| {
         let s = session.lock().unwrap_or_else(PoisonError::into_inner);
+        if is_vault_file(s.path(), &path) {
+            return Err(io_err());
+        }
         Ok(s.vault()?.backup_to(&path)?)
     })
     .await
@@ -927,7 +1082,8 @@ mod tests {
     fn typed_secret_key_saved_after_unlock() {
         let mut t = session();
         let sk = t.s.create(PW, Instant::now()).unwrap();
-        t.s.kit_saved();
+        t.s.key_copied();
+        t.s.kit_saved().unwrap();
         let id = vault_id(&t);
         t.keys.delete(&id);
         t.s.lock();
@@ -945,7 +1101,8 @@ mod tests {
         let v = t.s.vault_mut().unwrap();
         v.rename("Work").unwrap();
         v.create_project(None, "acme").unwrap();
-        t.s.kit_saved();
+        t.s.key_copied();
+        t.s.kit_saved().unwrap();
         assert!(t.s.lock());
         assert!(!t.s.lock(), "already locked");
         assert_eq!(t.s.state(), VaultState::Locked);
@@ -998,6 +1155,63 @@ mod tests {
         assert_eq!(label, "Work");
     }
 
+    #[test]
+    fn suspending_locks_unless_off_or_the_kit_is_pending() {
+        let mut t = session();
+        let m = Instant::now();
+        t.s.create(PW, m).unwrap();
+        // The new key may be the only copy: suspend doesn't lock it away.
+        assert!(!t.s.suspending());
+        t.s.key_copied();
+        t.s.kit_saved().unwrap();
+        assert!(t.s.suspending());
+        assert_eq!(t.s.state(), VaultState::Locked);
+        // Lock on sleep off: suspend leaves it open.
+        t.s.unlock(PW, None, m).unwrap();
+        apply_setting(
+            t.s.vault_mut().unwrap(),
+            "lockOnSleep",
+            serde_json::json!(false),
+        )
+        .unwrap();
+        assert!(!t.s.suspending());
+        assert_eq!(t.s.state(), VaultState::Unlocked);
+    }
+
+    #[test]
+    fn nothing_is_ever_saved_over_the_vault() {
+        let t = session();
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        std::fs::write(t.s.path(), b"vault").unwrap();
+        assert!(is_vault_file(t.s.path(), t.s.path()));
+        assert!(is_vault_file(t.s.path(), &dir.join(".").join(FILE)));
+        assert!(is_vault_file(t.s.path(), &dir.join(format!("{FILE}-wal"))));
+        assert!(!is_vault_file(
+            t.s.path(),
+            &dir.join("Drakos Emergency Kit.pdf")
+        ));
+        assert!(!is_vault_file(
+            t.s.path(),
+            &tempfile::tempdir().unwrap().path().join(FILE)
+        ));
+        // A kit saved over an old file replaces it with a new private file.
+        let kit = dir.join("kit.pdf");
+        std::fs::write(&kit, b"an older, longer file").unwrap();
+        write_private(&kit, b"new").unwrap();
+        assert_eq!(std::fs::read(&kit).unwrap(), b"new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&kit).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "no temp file left"
+        );
+    }
+
     /// A keychain that can't store anything (Linux without a Secret Service).
     struct NoKeychain;
     impl KeyStore for NoKeychain {
@@ -1030,8 +1244,17 @@ mod tests {
         assert!(!s.needs_secret_key());
         s.unlock(PW, None, m + at).unwrap();
         assert_eq!(&*s.secret_key().unwrap(), &*sk);
+        // Ticking the box without saving or copying anything isn't enough.
+        assert_eq!(s.kit_saved().unwrap_err(), SessionError::KitNotSaved);
+        assert!(
+            s.key_at_risk(),
+            "no keychain and no copy: quitting would lose it"
+        );
+        assert_eq!(s.pending_kit_key().unwrap().as_deref(), Some(&*sk));
         // Saved: from now on it's the user's to keep.
-        s.kit_saved();
+        s.kit_written();
+        assert!(!s.key_at_risk());
+        s.kit_saved().unwrap();
         assert_eq!(
             tick_until_from(&mut s, m, w, at, at + 10 * MIN),
             Some(at + 5 * MIN)
@@ -1061,7 +1284,8 @@ mod tests {
         let mut t = session();
         let (m, w) = (Instant::now(), SystemTime::now());
         t.s.create(PW, m).unwrap();
-        t.s.kit_saved();
+        t.s.key_copied();
+        t.s.kit_saved().unwrap();
         // Default: 5 minutes. The first tick at or past 300 s locks.
         assert_eq!(
             tick_until(&mut t, m, w, Duration::ZERO, 10 * MIN),
@@ -1075,7 +1299,8 @@ mod tests {
         let mut t = session();
         let (m, w) = (Instant::now(), SystemTime::now());
         t.s.create(PW, m).unwrap();
-        t.s.kit_saved();
+        t.s.key_copied();
+        t.s.kit_saved().unwrap();
         assert_eq!(tick_until(&mut t, m, w, Duration::ZERO, 4 * MIN), None);
         t.s.touch(m + 4 * MIN);
         assert_eq!(tick_until(&mut t, m, w, 4 * MIN, 20 * MIN), Some(9 * MIN));
@@ -1086,7 +1311,8 @@ mod tests {
         let mut t = session();
         let (m, w) = (Instant::now(), SystemTime::now());
         t.s.create(PW, m).unwrap();
-        t.s.kit_saved();
+        t.s.key_copied();
+        t.s.kit_saved().unwrap();
         apply_setting(
             t.s.vault_mut().unwrap(),
             "autoLockMinutes",
@@ -1104,7 +1330,8 @@ mod tests {
         let mut t = session();
         let (m, w) = (Instant::now(), SystemTime::now());
         t.s.create(PW, m).unwrap();
-        t.s.kit_saved();
+        t.s.key_copied();
+        t.s.kit_saved().unwrap();
         assert!(!t.s.tick(m + Duration::from_secs(5), w + Duration::from_secs(5)));
         // The machine slept for an hour: the monotonic clock barely moved.
         assert!(t.s.tick(m + Duration::from_secs(10), w + Duration::from_secs(3600)));
@@ -1160,7 +1387,8 @@ mod tests {
         t.keys.delete(&vault_id(&t));
         let pdf = t.s.kit().unwrap();
         assert!(pdf.windows(sk.len()).any(|w| w == sk.as_bytes()));
-        t.s.kit_saved();
+        t.s.key_copied();
+        t.s.kit_saved().unwrap();
         t.s.lock();
         t.s.unlock(PW, Some(&sk), Instant::now()).unwrap();
         t.keys.delete(&vault_id(&t));

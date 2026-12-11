@@ -239,13 +239,16 @@ pub fn combo_ok(combo: &str) -> bool {
 }
 
 /// `load`, and on the very first run write the defaults so "first run" happens once.
+/// A file set aside as `prefs.bad.json` means Drakos ran here before: recovering
+/// from it isn't a first run.
 pub fn load_or_init(path: &Path) -> (Prefs, bool) {
     if path.exists() {
         return (load(path), false);
     }
+    let first = !path.with_file_name("prefs.bad.json").exists();
     let p = Prefs::default();
     let _ = save(path, &p);
-    (p, true)
+    (p, first)
 }
 
 /// Strict check for preferences sent by the UI. Nothing is silently fixed.
@@ -465,6 +468,18 @@ mod tests {
         assert!(path.exists());
         let (_, again) = load_or_init(&path);
         assert!(!again);
+    }
+
+    #[test]
+    fn recovering_from_a_bad_file_is_not_a_first_run() {
+        let d = dir();
+        let path = d.path().join("prefs.json");
+        std::fs::write(&path, "not json").unwrap();
+        load(&path); // sets it aside as prefs.bad.json
+        assert!(!path.exists());
+        let (p, first) = load_or_init(&path);
+        assert!(!first, "start at sign-in must not be turned back on");
+        assert_eq!(p, Prefs::default());
     }
 
     #[test]

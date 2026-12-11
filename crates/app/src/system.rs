@@ -161,7 +161,8 @@ pub fn set_tray(app: &AppHandle, on: bool) -> tauri::Result<()> {
                 let app = app.clone();
                 std::thread::spawn(move || crate::vault::lock_and_notify(&app));
             }
-            "quit" => app.exit(0),
+            // Not while the only copy of a new Secret Key is in memory.
+            "quit" => crate::vault::quit_or_keep_key(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, e| {
@@ -181,18 +182,20 @@ pub fn set_tray(app: &AppHandle, on: bool) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Make the OS sign-in item match `want`.
-pub fn sync_autostart(app: &AppHandle, want: bool) {
+/// The tray icon is up (it can fail to start, e.g. without a system tray).
+pub fn has_tray(app: &AppHandle) -> bool {
+    app.tray_by_id(TRAY).is_some()
+}
+
+/// Make the OS sign-in item match `want`. Errors if the OS refuses.
+pub fn sync_autostart(app: &AppHandle, want: bool) -> Result<(), String> {
     use tauri_plugin_autostart::ManagerExt;
     let m = app.autolaunch();
-    match (want, m.is_enabled()) {
-        (true, Ok(false)) => {
-            let _ = m.enable();
-        }
-        (false, Ok(true)) => {
-            let _ = m.disable();
-        }
-        _ => {}
+    let on = m.is_enabled().map_err(|e| e.to_string())?;
+    match (want, on) {
+        (true, false) => m.enable().map_err(|e| e.to_string()),
+        (false, true) => m.disable().map_err(|e| e.to_string()),
+        _ => Ok(()),
     }
 }
 

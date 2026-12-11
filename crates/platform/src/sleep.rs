@@ -1,9 +1,19 @@
-//! Lock on sleep: a ticker compares wall-clock and monotonic time between ticks.
+//! Lock on sleep. Two signals:
+//!
+//! - **Native:** on Windows the OS calls us as it suspends (`on_suspend`), so
+//!   the vault locks before the machine sleeps.
+//! - **Clocks:** a ticker compares wall-clock and monotonic time between ticks.
+//!   On Linux and macOS the monotonic clock stops while suspended, so even a
+//!   short suspend shows as the wall clock running ahead of it; on any system a
+//!   long gap in either clock means the ticker couldn't run.
 
 use std::time::{Duration, Instant, SystemTime};
 
 /// Ticks come every few seconds; a gap this long means the ticker couldn't run.
 const GAP: Duration = Duration::from_secs(30);
+/// The wall clock running this far ahead of the monotonic clock between two
+/// ticks means time passed while the machine was suspended.
+const DRIFT: Duration = Duration::from_secs(5);
 
 pub struct SleepDetector {
     last: Option<(SystemTime, Instant)>,
@@ -14,14 +24,14 @@ impl SleepDetector {
         SleepDetector { last: None }
     }
 
-    /// `true` when the machine slept since the last tick. On Linux and macOS the
-    /// monotonic clock stops during sleep, so the wall clock jumps ahead of it; on
-    /// Windows both may jump. Either clock jumping over 30 s counts. A wall clock
-    /// set backwards never does.
+    /// `true` when the machine slept since the last tick: either clock jumped
+    /// over 30 s, or the wall clock ran over 5 s ahead of the monotonic one. A
+    /// wall clock set backwards never counts.
     pub fn tick(&mut self, wall: SystemTime, mono: Instant) -> bool {
         let slept = self.last.is_some_and(|(lw, lm)| {
             let wall_gap = wall.duration_since(lw).unwrap_or(Duration::ZERO);
-            wall_gap > GAP || mono.saturating_duration_since(lm) > GAP
+            let mono_gap = mono.saturating_duration_since(lm);
+            wall_gap > GAP || mono_gap > GAP || wall_gap.saturating_sub(mono_gap) > DRIFT
         });
         self.last = Some((wall, mono));
         slept
@@ -32,6 +42,55 @@ impl Default for SleepDetector {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Call `f` as the system suspends. Returns `false` where there's no native
+/// signal (the clock check still applies). `f` runs on a system thread: keep
+/// it short.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn on_suspend(f: impl Fn() + Send + Sync + 'static) -> bool {
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::Power::{
+        DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMSUSPEND};
+
+    type Callback = Box<dyn Fn() + Send + Sync>;
+
+    unsafe extern "system" fn notify(context: *const c_void, kind: u32, _: *const c_void) -> u32 {
+        if kind == PBT_APMSUSPEND {
+            // SAFETY: `context` is the leaked `Callback` below; it lives for the process.
+            let f = unsafe { &*(context as *const Callback) };
+            f();
+        }
+        0
+    }
+
+    // Registered once for the life of the process, so the callback and the
+    // parameters are leaked on purpose.
+    let callback: &'static Callback = Box::leak(Box::new(Box::new(f) as Callback));
+    let params: &'static mut DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS =
+        Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(notify),
+            Context: callback as *const Callback as *mut c_void,
+        }));
+    let mut handle: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `params` and the callback it points to live for the process, and
+    // `handle` is a valid out pointer.
+    let status = unsafe {
+        PowerRegisterSuspendResumeNotification(
+            DEVICE_NOTIFY_CALLBACK,
+            params as *mut DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS as *mut c_void,
+            &mut handle,
+        )
+    };
+    status == 0
+}
+
+#[cfg(not(windows))]
+pub fn on_suspend(_f: impl Fn() + Send + Sync + 'static) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -59,6 +118,16 @@ mod tests {
     }
 
     #[test]
+    fn a_short_suspend_is_sleep() {
+        let (mut d, w, m) = start();
+        let s = |n| Duration::from_secs(n);
+        // Ten seconds suspended between two 5 s ticks: wall 15 s, monotonic 5 s.
+        assert!(d.tick(w + s(15), m + s(5)));
+        // A second or two of wall-clock correction is not.
+        assert!(!d.tick(w + s(22), m + s(10)));
+    }
+
+    #[test]
     fn normal_ticks_are_not() {
         let (mut d, w, m) = start();
         for i in 1..=20u64 {
@@ -74,5 +143,10 @@ mod tests {
         let (mut d, w, m) = start();
         assert!(!d.tick(w - Duration::from_secs(3600), m + Duration::from_secs(5)));
         assert!(!d.tick(w - Duration::from_secs(3595), m + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn the_native_signal_registers() {
+        assert_eq!(super::on_suspend(|| {}), cfg!(windows));
     }
 }

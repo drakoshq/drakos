@@ -445,7 +445,7 @@ type Preview = (Vec<(usize, String, String)>, Vec<(usize, String)>);
 // ---- .env -----------------------------------------------------------------
 
 fn preview(v: &Vault, path: &str, text: &str) -> Preview {
-    let pv = v.preview_env(&p(path), text);
+    let pv = v.preview_env(&p(path), Env::Development, text);
     let json = serde_json::to_value(&pv).unwrap();
     assert!(json.get("entries").is_some() && json.get("errors").is_some());
     (
@@ -489,7 +489,7 @@ fn env_preview_matches_fake() {
             (8, "Line 8 repeats NEW_KEY".into()),
         ]
     );
-    let json = serde_json::to_value(v.preview_env(&p("acme"), "A=1")).unwrap();
+    let json = serde_json::to_value(v.preview_env(&p("acme"), Env::Development, "A=1")).unwrap();
     assert_eq!(json["entries"][0]["status"], "new");
 }
 
@@ -527,6 +527,80 @@ fn env_quotes_and_comments() {
             (8, "Line 8 has no value")
         ]
     );
+}
+
+#[test]
+fn env_rejects_what_it_would_otherwise_mangle() {
+    use drakos_core::vault::dotenv;
+    let parsed = dotenv::parse(
+        "A=\"ok\"junk\nB='ok'junk\nC=\"ok\"  # fine\nD='ok' # fine\nE=\"a\\qb\"\nF= # disabled\nG=#literal\nH=\"a\\\\b\"\n",
+    );
+    let got: Vec<_> = parsed
+        .entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.value.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("C", "ok"),
+            ("D", "ok"),
+            ("E", "a\\qb"),
+            ("G", "#literal"),
+            ("H", "a\\b")
+        ]
+    );
+    let errs: Vec<_> = parsed
+        .errors
+        .iter()
+        .map(|e| (e.line, e.message.as_str()))
+        .collect();
+    assert_eq!(
+        errs,
+        [
+            (1, "Line 1: text after the closing quote"),
+            (2, "Line 2: text after the closing quote"),
+            (6, "Line 6 has no value"),
+        ]
+    );
+}
+
+#[test]
+fn env_preview_replaces_only_in_the_chosen_env() {
+    let (_t, mut v, _) = new_vault();
+    v.create_project(None, "acme").unwrap();
+    v.add(
+        &p("acme"),
+        Env::Development,
+        entries(&[("TOKEN", "x")]),
+        Actor::You,
+    )
+    .unwrap();
+    let status = |env| {
+        serde_json::to_value(v.preview_env(&p("acme"), env, "TOKEN=y")).unwrap()["entries"][0]
+            ["status"]
+            .clone()
+    };
+    assert_eq!(status(Env::Development), "replaces");
+    assert_eq!(status(Env::Production), "new");
+}
+
+#[test]
+fn separate_edits_stay_separate_in_history() {
+    let (_t, mut v, _) = new_vault();
+    v.create_project(None, "acme").unwrap();
+    // Two writes in the same second, by the same actor, in two environments.
+    for env in [Env::Development, Env::Production] {
+        v.add(&p("acme"), env, entries(&[("TOKEN", "x")]), Actor::You)
+            .unwrap();
+    }
+    let detail = serde_json::to_value(v.detail(&p("acme"), "TOKEN").unwrap()).unwrap();
+    let history = detail["history"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    for h in history {
+        assert_eq!(h["envs"].as_array().unwrap().len(), 1);
+        assert_eq!(h["versions"].as_array().unwrap().len(), 1);
+    }
 }
 
 #[test]

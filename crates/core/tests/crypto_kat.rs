@@ -90,7 +90,8 @@ fn unlock_key_vector() {
         &salt,
         &vault_id,
         TEST_KDF,
-    );
+    )
+    .unwrap();
     assert_eq!(k.expose().to_vec(), hex(v["derived_hex"].as_str().unwrap()));
 }
 
@@ -128,7 +129,8 @@ fn unlock_key_follows_the_documented_formula() {
         &salt,
         &vault_id,
         TEST_KDF,
-    );
+    )
+    .unwrap();
     assert_eq!(got.expose(), &want);
 }
 
@@ -137,11 +139,47 @@ fn unlock_key_follows_the_documented_formula() {
 #[test]
 fn password_is_nfc_normalised() {
     let sk = SecretKey::from_bytes([5u8; 16]);
-    let composed = crypto::derive_unlock_key("caf\u{e9}", &sk, &[7; 16], &[9; 16], TEST_KDF);
-    let decomposed = crypto::derive_unlock_key("cafe\u{301}", &sk, &[7; 16], &[9; 16], TEST_KDF);
-    let other = crypto::derive_unlock_key("cafe", &sk, &[7; 16], &[9; 16], TEST_KDF);
+    let composed =
+        crypto::derive_unlock_key("caf\u{e9}", &sk, &[7; 16], &[9; 16], TEST_KDF).unwrap();
+    let decomposed =
+        crypto::derive_unlock_key("cafe\u{301}", &sk, &[7; 16], &[9; 16], TEST_KDF).unwrap();
+    let other = crypto::derive_unlock_key("cafe", &sk, &[7; 16], &[9; 16], TEST_KDF).unwrap();
     assert_eq!(composed.expose(), decomposed.expose());
     assert_ne!(composed.expose(), other.expose());
+}
+
+#[test]
+fn tuning_halves_memory_when_it_cannot_be_had() {
+    use drakos_core::crypto::{KdfError, KdfParams, tune_kdf_with};
+    use std::time::Duration;
+    let budget = Duration::from_secs(1);
+    // Every size above the floor fails to allocate: tuning lands on the floor.
+    let got = tune_kdf_with(budget, |k| {
+        if k.m_kib > KdfParams::FLOOR.m_kib {
+            Err(KdfError::NoMemory)
+        } else {
+            Ok(Duration::ZERO)
+        }
+    });
+    assert_eq!(got.map(|k| k.m_kib), Ok(KdfParams::FLOOR.m_kib));
+    // Not even the floor fits: an error, not a panic.
+    assert_eq!(
+        tune_kdf_with(budget, |_| Err(KdfError::NoMemory)),
+        Err(KdfError::NoMemory)
+    );
+    // Fast enough at the start: kept.
+    assert_eq!(
+        tune_kdf_with(budget, |_| Ok(Duration::ZERO)),
+        Ok(KdfParams::START)
+    );
+}
+
+#[test]
+fn secret_key_parse_accepts_spaced_lowercase() {
+    let sk = SecretKey::generate();
+    let shown = sk.display();
+    let messy = format!("  {} ", shown.to_lowercase().replace('-', " - "));
+    assert_eq!(SecretKey::parse(&messy).unwrap().display(), shown);
 }
 
 #[test]
