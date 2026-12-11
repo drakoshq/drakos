@@ -1,5 +1,5 @@
 export type ActivityFilter = "all" | "needs-you" | "running" | "done";
-export type SettingsPage = "general" | "security" | "agents" | "appearance" | "shortcuts";
+export type SettingsPage = "profile" | "general" | "security" | "agents" | "appearance" | "shortcuts";
 
 export type Route =
   | { name: "unlock" }
@@ -12,7 +12,7 @@ export type Route =
   | { name: "settings"; page: SettingsPage };
 
 const FILTERS: ActivityFilter[] = ["needs-you", "running", "done"];
-const PAGES: SettingsPage[] = ["general", "security", "agents", "appearance", "shortcuts"];
+const PAGES: SettingsPage[] = ["profile", "general", "security", "agents", "appearance", "shortcuts"];
 
 export function parseRoute(hash: string): Route | null {
   if (!hash.startsWith("#/")) return null;

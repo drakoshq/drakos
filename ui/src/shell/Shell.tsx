@@ -4,6 +4,7 @@ import { useApp, useData } from "../app/AppContext";
 import { useAppInfo, useBackend } from "../backend/context";
 import { IconButton } from "../components/Button";
 import { Kbd } from "../components/Kbd";
+import { Avatar } from "../components/Avatar";
 import { Icon, type IconName } from "../components/Icon";
 import { Mark } from "../components/Mark";
 import { labels } from "../lib/platform";
@@ -65,12 +66,41 @@ export function Shell({ crumbs, tab, side, children, panel }: ShellProps) {
       <Tabs active={tab} />
       <div className="body">
         <aside className="side" aria-label="Navigation">
-          {side}
+          <div className="sidenav">{side}</div>
+          <ProfileFooter />
         </aside>
         <main>{children}</main>
         {panel}
       </div>
       {searching && <CommandPalette path={lastProject} onClose={() => setSearching(false)} />}
+    </div>
+  );
+}
+
+/** Who's using the vault, at the bottom of the sidebar. Opens Settings → Profile. */
+function ProfileFooter() {
+  const backend = useBackend();
+  // Wrapped, so "still loading" (null) and "no profile yet" ({ p: null }) differ.
+  const got = useData(async () => ({ p: await backend.profile() }), []);
+  if (!got) return <div className="mewrap" />;
+  const { p } = got;
+  return (
+    <div className="mewrap">
+      <a className="me" href={toHash({ name: "settings", page: "profile" })}>
+        <Avatar profile={p} size={28} />
+        {p ? (
+          <span className="me-who">
+            <span className="me-name" title={p.fullName}>
+              {p.fullName}
+            </span>
+            <span className="me-user" title={`@${p.username}`}>
+              @{p.username}
+            </span>
+          </span>
+        ) : (
+          <span className="me-name">Set up profile</span>
+        )}
+      </a>
     </div>
   );
 }

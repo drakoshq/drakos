@@ -13,8 +13,8 @@ test("12 security", async ({ page }, info) => {
   await expect(page.getByRole("switch", { name: "Lock when the PC sleeps" })).toBeChecked();
   await expect(page.getByRole("switch", { name: "Reveal values" })).toHaveCount(0);
   await expect(page.getByText("Changed 7 Dec")).toBeVisible();
-  const nav = page.getByRole("complementary", { name: "Navigation" }).getByRole("link");
-  await expect(nav).toHaveText(["General", "Security", "Agents", "Appearance", "Shortcuts"]);
+  const nav = page.getByRole("complementary", { name: "Navigation" }).locator(".sidenav").getByRole("link");
+  await expect(nav).toHaveText(["Profile", "General", "Security", "Agents", "Appearance", "Shortcuts"]);
   await page.mouse.move(0, 0);
   await shot(page, "12-settings-security", info);
 });
