@@ -1,6 +1,13 @@
 /* Components, ported one-to-one from build.py. */
 /* top bar + tabs */
 .top{height:52px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--line)}
+/* our own window frame: Mac-style buttons, grey until the pointer is over them */
+.wc{display:flex;gap:8px;flex:none;margin-right:4px}
+.wc button{width:12px;height:12px;border-radius:50%;padding:0;display:grid;place-items:center;background:var(--g500);color:transparent}
+.wc:hover .wc-close,.wc:focus-within .wc-close{background:#ff5f57}.wc:hover .wc-min,.wc:focus-within .wc-min{background:#febc2e}.wc:hover .wc-max,.wc:focus-within .wc-max{background:#28c840}
+.wc:hover button,.wc:focus-within button{color:rgba(0,0,0,.6)}.wc button:focus-visible{border-radius:50%}
+.gatebar{height:52px;flex:none;display:flex;align-items:center;padding:0 16px}
+.gate{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
 .mark{width:22px;height:22px;color:var(--text);display:grid;place-items:center}.mark svg{width:100%;height:100%;display:block}
 .xicon{width:20px;height:20px;border-radius:5px;background:var(--bg100);border:1px solid var(--g400);display:grid;place-items:center;color:var(--g1000)}.xicon svg{width:16px;height:16px}
 .crumbs{display:flex;align-items:center;gap:8px;color:var(--muted)}.crumbs .sep{color:var(--faint)}.crumbs b{font-weight:500;color:var(--text)}
@@ -13,12 +20,24 @@
 .count{min-width:18px;height:18px;border-radius:9px;background:var(--text);color:var(--ontext);font-size:11px;font-weight:600;display:grid;place-items:center;padding:0 5px}
 /* layout */
 .body{flex:1;display:flex;min-height:0}
-.side{width:232px;flex:none;border-right:1px solid var(--line);background:var(--side);padding:12px 8px;display:flex;flex-direction:column;gap:1px;overflow-y:auto}
-.side>*{flex-shrink:0}
+.side{width:232px;flex:none;border-right:1px solid var(--line);background:var(--side);display:flex;flex-direction:column;min-height:0}
+.sidenav{flex:1;min-height:0;padding:12px 8px;display:flex;flex-direction:column;gap:1px;overflow-y:auto}
+.sidenav>*{flex-shrink:0}
+/* the profile, pinned under the navigation */
+.mewrap{flex:none;min-height:57px;padding:8px;border-top:1px solid var(--line)}
+.me{height:40px;display:flex;align-items:center;gap:10px;padding:0 8px;border-radius:6px;color:var(--muted);min-width:0}
+.me:hover{background:var(--hover);color:var(--text)}
+.me-who{display:flex;flex-direction:column;min-width:0;line-height:1.25}
+.me-name{font-size:14px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.me-user{font-size:13px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.av{flex:none;border-radius:50%;background:var(--g300);color:var(--muted);display:grid;place-items:center;font-weight:500;overflow:hidden}
+.av img{width:100%;height:100%;object-fit:cover;display:block}
+.input .pre{color:var(--dim);margin-right:-4px}
+.fhint{font-size:13px;color:var(--dim);margin-top:6px}
 .sh{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0 8px;color:var(--dim);margin-top:6px}
 .ni{height:32px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:6px;color:var(--muted);font-size:14px}
 .ni.on{background:var(--sel);color:var(--text)}.ni .n{margin-left:auto;font-size:13px;color:var(--dim)}
-.ni .chev{width:14px;color:var(--faint);display:grid;place-items:center}
+.ni .chev{width:20px;height:20px;flex:none;margin-right:-4px;border-radius:4px;color:var(--faint);display:grid;place-items:center}.ni .chev:hover{color:var(--text)}
 .ni.sub{padding-left:30px}
 main{flex:1;min-width:0;padding:24px 28px;position:relative}
 .phead{display:flex;align-items:center;gap:12px;margin-bottom:20px}
@@ -171,6 +190,7 @@ main{overflow-y:auto}
 .ni:hover .niact,.ni:focus-within .niact,.ni .niact:has([aria-expanded=true]){opacity:1}
 .ni:has(.niact [aria-expanded=true]){z-index:5}
 .ni.hasact:hover .n,.ni.hasact:focus-within .n{visibility:hidden}
+.ni.haschev .niact{right:24px}
 .hist{position:relative}
 .hist .hact{position:absolute;right:0;top:6px;opacity:0;background:var(--side)}
 .hist:hover .hact,.hist:focus-within .hact{opacity:1}

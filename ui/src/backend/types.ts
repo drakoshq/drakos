@@ -119,6 +119,13 @@ export interface TaskList {
   counts: { all: number; "needs-you": number; running: number; done: number };
 }
 
+/** The vault owner, shown in the sidebar. `picture` is a data URL. */
+export interface Profile {
+  fullName: string;
+  username: string;
+  picture: string | null;
+}
+
 export interface Settings {
   passwordChangedAt: string;
   biometricUnlock: boolean;
@@ -145,7 +152,19 @@ export type UnlockResult = { ok: true } | { ok: false; error: "wrong-password" |
 export type Saved = "saved" | "cancelled";
 
 /** Methods reject with an Error whose message is a few words for the user ("Name taken"). */
+/** The app window, for our own title bar buttons. */
+export interface WindowApi {
+  minimize(): Promise<void>;
+  toggleMaximize(): Promise<void>;
+  /** Asks to close: the app decides whether that hides, quits or shows the Emergency Kit. */
+  close(): Promise<void>;
+  isMaximized(): Promise<boolean>;
+  /** Calls back whenever the window's size changes. Returns the unsubscribe. */
+  onResized(cb: () => void): () => void;
+}
+
 export interface Backend {
+  readonly window: WindowApi;
   vaultState(): Promise<VaultState>;
   /** Locked, and this device's keychain doesn't hold the Secret Key. */
   needsSecretKey(): Promise<boolean>;
@@ -197,6 +216,9 @@ export interface Backend {
   task(id: string): Promise<TaskDetail>;
   decideTask(id: string, decision: "approve" | "deny", alwaysAllow: boolean): Promise<void>;
 
+  profile(): Promise<Profile | null>;
+  /** Saves the whole profile. Rejects with the vault's message when a field is invalid. */
+  setProfile(p: Profile): Promise<void>;
   settings(): Promise<Settings>;
   updateSetting<K extends keyof Settings>(key: K, value: Settings[K]): Promise<void>;
   agents(): Promise<AgentsView>;

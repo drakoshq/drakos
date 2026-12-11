@@ -12,10 +12,12 @@ import { formatAge, formatDay } from "../../lib/time";
 import { NavItem, Shell, SideHeader } from "../../shell/Shell";
 import { Appearance } from "./Appearance";
 import { General } from "./General";
+import { Profile } from "./Profile";
 import { SetRow } from "./SetRow";
 import { Shortcuts } from "./Shortcuts";
 
 const PAGES: { page: Page; label: string; icon: IconName }[] = [
+  { page: "profile", label: "Profile", icon: "user" },
   { page: "general", label: "General", icon: "settings" },
   { page: "security", label: "Security", icon: "lock" },
   { page: "agents", label: "Agents", icon: "bot" },
@@ -50,6 +52,8 @@ function body(page: Page) {
       return <Shortcuts />;
     case "general":
       return <General />;
+    case "profile":
+      return <Profile />;
     default:
       return <h1 className="h24">{PAGES.find((p) => p.page === page)!.label}</h1>;
   }

@@ -1,0 +1,132 @@
+// The frameless window, driven with real OS input where WebDriver can't reach.
+import { spawnSync } from "node:child_process";
+import { $, browser, expect } from "@wdio/globals";
+import { doubleClick, drag, restore, windowRect, windowState, type Point } from "../support/osInput";
+import { enterVault, freshVault, invoke, restartApp, unlockWith, PASSWORD } from "../support/vault";
+import { cliPath } from "../wdio.conf";
+
+const status = () => spawnSync(cliPath, ["status"], { encoding: "utf8" }).status;
+const button = (name: string) => $(`.wc button[aria-label="${name}"]`);
+
+async function waitFor(check: () => boolean | Promise<boolean>, ms: number) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await check()) return true;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return check();
+}
+
+/** A point inside a page element, in screen pixels. */
+async function screenPoint(selector: string, dx = 0.5, dy = 0.5): Promise<Point> {
+  const { x, y, dpr } = await browser.execute(
+    (sel: string, fx: number, fy: number) => {
+      const r = document.querySelector(sel)!.getBoundingClientRect();
+      return { x: r.left + r.width * fx, y: r.top + r.height * fy, dpr: window.devicePixelRatio };
+    },
+    selector,
+    dx,
+    dy,
+  );
+  const w = windowRect();
+  return { x: Math.round(w.x + x * dpr), y: Math.round(w.y + y * dpr) };
+}
+
+const near = (a: number, b: number) => Math.abs(a - b) <= 4;
+
+describe("The window frame", () => {
+  before(async () => {
+    await freshVault();
+    await enterVault();
+    // Start from a normal, unmaximised window.
+    if (windowState().maximized) await button("Restore").click();
+  });
+
+  it("draws the three buttons and no system frame", async () => {
+    await expect(button("Close")).toBeDisplayed();
+    await expect(button("Minimise")).toBeDisplayed();
+    await expect(button("Maximise")).toBeDisplayed();
+  });
+
+  it("minimises", async () => {
+    await button("Minimise").click();
+    expect(await waitFor(() => windowState().minimized, 5000)).toBe(true);
+    restore();
+    expect(await waitFor(() => !windowState().minimized, 5000)).toBe(true);
+  });
+
+  it("maximises and restores, and the button says which", async () => {
+    await button("Maximise").click();
+    expect(await waitFor(() => invoke<boolean>("plugin:window|is_maximized", { label: "main" }), 5000)).toBe(true);
+    await expect(button("Restore")).toBeDisplayed();
+    await button("Restore").click();
+    expect(await waitFor(async () => !(await invoke<boolean>("plugin:window|is_maximized", { label: "main" })), 5000)).toBe(true);
+    await expect(button("Maximise")).toBeDisplayed();
+  });
+
+  it("double-clicking the bar maximises, and the button follows", async () => {
+    doubleClick(await screenPoint(".top .grow"));
+    await expect(button("Restore")).toBeDisplayed({ wait: 5000 });
+    expect(windowState().maximized).toBe(true);
+    await button("Restore").click();
+    await expect(button("Maximise")).toBeDisplayed({ wait: 5000 });
+  });
+
+  it("dragging the bar moves the window", async () => {
+    const before = windowRect();
+    const from = await screenPoint(".top .grow");
+    drag(from, { x: from.x - 120, y: from.y + 80 });
+    expect(await waitFor(() => near(windowRect().x, before.x - 120) && near(windowRect().y, before.y + 80), 5000)).toBe(true);
+  });
+
+  it("dragging the bottom-right edge resizes the window", async () => {
+    const before = windowRect();
+    const corner = { x: before.x + before.width - 2, y: before.y + before.height - 2 };
+    drag(corner, { x: corner.x - 120, y: corner.y - 80 });
+    expect(await waitFor(() => near(windowRect().width, before.width - 120) && near(windowRect().height, before.height - 80), 5000)).toBe(true);
+  });
+
+  it("the bar's own controls still click", async () => {
+    await $('.top button[aria-label^="Lock now"]').click();
+    await expect($("label=Master password")).toBeDisplayed();
+    await unlockWith(PASSWORD);
+    await expect($("a=Settings")).toBeDisplayed({ wait: 20_000 });
+  });
+
+  it("the profile survives a lock", async () => {
+    await $(".side .me").click();
+    await expect($("h1=Profile")).toBeDisplayed();
+    const name = $("label=Full name");
+    await name.click();
+    await browser.keys(["Sam Lee"]);
+    const user = $("label=Username");
+    await user.click();
+    await browser.keys(["sam", "Enter"]);
+    await expect($(".side .me")).toHaveText(expect.stringContaining("@sam"), { wait: 5000 });
+    await $('.top button[aria-label^="Lock now"]').click();
+    await unlockWith(PASSWORD);
+    await expect($(".side .me")).toHaveText(expect.stringContaining("Sam Lee"), { wait: 20_000 });
+  });
+
+  it("close is held while a new Secret Key exists only in memory", async () => {
+    await freshVault();
+    await invoke("vault_create", { password: PASSWORD });
+    await browser.refresh();
+    await expect($("button=Copy Secret Key")).toBeDisplayed({ wait: 10_000 });
+    await button("Close").click();
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(status()).toBe(0);
+    await expect($("button=Copy Secret Key")).toBeDisplayed();
+  });
+
+  it("close quits when keep running is off", async () => {
+    await invoke("copy_secret_key");
+    await invoke("kit_saved");
+    await browser.refresh();
+    await expect($("a=Settings")).toBeDisplayed({ wait: 20_000 });
+    await invoke("prefs_set", { prefs: { ...(await invoke<{ prefs: object }>("prefs_get")).prefs, keepRunning: false } });
+    await button("Close").click();
+    expect(await waitFor(() => status() === 3, 5000)).toBe(true);
+    await restartApp(cliPath);
+  });
+});

@@ -14,6 +14,8 @@ fn main() {
             "vault_touch",
             "kit_saved",
             "kit_key",
+            "profile",
+            "set_profile",
             "password_strength",
             "workspace",
             "rename_vault",

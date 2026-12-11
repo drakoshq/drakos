@@ -4,12 +4,14 @@ import { useApp, useData } from "../app/AppContext";
 import { useAppInfo, useBackend } from "../backend/context";
 import { IconButton } from "../components/Button";
 import { Kbd } from "../components/Kbd";
+import { Avatar } from "../components/Avatar";
 import { Icon, type IconName } from "../components/Icon";
 import { Mark } from "../components/Mark";
 import { labels } from "../lib/platform";
 import { ariaCombo, bindings, comboFromEvent, formatCombo, matches } from "../app/shortcuts";
 import { usePrefs } from "../prefs/AppearanceProvider";
 import { toHash, type Route } from "../lib/routes";
+import { WindowControls } from "./WindowControls";
 
 export type Tab = "Secrets" | "Logins" | "Activity" | "Settings";
 
@@ -64,12 +66,41 @@ export function Shell({ crumbs, tab, side, children, panel }: ShellProps) {
       <Tabs active={tab} />
       <div className="body">
         <aside className="side" aria-label="Navigation">
-          {side}
+          <div className="sidenav">{side}</div>
+          <ProfileFooter />
         </aside>
         <main>{children}</main>
         {panel}
       </div>
       {searching && <CommandPalette path={lastProject} onClose={() => setSearching(false)} />}
+    </div>
+  );
+}
+
+/** Who's using the vault, at the bottom of the sidebar. Opens Settings → Profile. */
+function ProfileFooter() {
+  const backend = useBackend();
+  // Wrapped, so "still loading" (null) and "no profile yet" ({ p: null }) differ.
+  const got = useData(async () => ({ p: await backend.profile() }), []);
+  if (!got) return <div className="mewrap" />;
+  const { p } = got;
+  return (
+    <div className="mewrap">
+      <a className="me" href={toHash({ name: "settings", page: "profile" })}>
+        <Avatar profile={p} size={28} />
+        {p ? (
+          <span className="me-who">
+            <span className="me-name" title={p.fullName}>
+              {p.fullName}
+            </span>
+            <span className="me-user" title={`@${p.username}`}>
+              @{p.username}
+            </span>
+          </span>
+        ) : (
+          <span className="me-name">Set up profile</span>
+        )}
+      </a>
     </div>
   );
 }
@@ -85,7 +116,8 @@ function TopBar({ crumbs, onSearch }: { crumbs: string[]; onSearch?: () => void 
   const mac = l.mod === "⌘";
   const lockLabel = `Lock now · auto-locks after ${minutes >= 60 ? `${minutes / 60} h` : `${minutes} min`}`;
   return (
-    <header className="top" style={l.trafficLights ? { paddingLeft: 84 } : undefined} data-tauri-drag-region={l.trafficLights || undefined}>
+    <header className="top" style={l.trafficLights ? { paddingLeft: 84 } : undefined} data-tauri-drag-region="deep">
+      <WindowControls />
       <span className="mark">
         <Mark />
       </span>
@@ -167,23 +199,15 @@ interface NavItemProps {
   count?: number | string;
   icon?: IconName;
   sub?: boolean;
-  /** undefined: no chevron column; null: empty column; otherwise the expand toggle. */
-  chev?: { open: boolean; onToggle(): void } | null;
+  /** The expand toggle, at the end of the row: only for rows that have children. */
+  chev?: { open: boolean; onToggle(): void };
   /** A row menu button, shown on hover or focus in place of the count. */
   actions?: ReactNode;
 }
 
 export function NavItem({ label, href, active, count, icon, sub, chev, actions }: NavItemProps) {
   return (
-    <div className={`ni${active ? " on" : ""}${sub ? " sub" : ""}${actions ? " hasact" : ""}`}>
-      {chev !== undefined &&
-        (chev ? (
-          <button type="button" className="chev" aria-label={`${chev.open ? "Collapse" : "Expand"} ${label}`} title={`${chev.open ? "Collapse" : "Expand"} ${label}`} aria-expanded={chev.open} onClick={chev.onToggle}>
-            <Icon name={chev.open ? "down" : "right"} size={14} />
-          </button>
-        ) : (
-          <span className="chev" />
-        ))}
+    <div className={`ni${active ? " on" : ""}${sub ? " sub" : ""}${actions ? " hasact" : ""}${chev ? " haschev" : ""}`}>
       <a className="nilink" href={href} aria-current={active ? "page" : undefined}>
         {icon && <Icon name={icon} size={14} />}
         <span className="nilabel" title={label}>
@@ -192,6 +216,11 @@ export function NavItem({ label, href, active, count, icon, sub, chev, actions }
         {count !== undefined && <span className="n">{count}</span>}
       </a>
       {actions && <span className="niact">{actions}</span>}
+      {chev && (
+        <button type="button" className="chev" aria-label={`${chev.open ? "Collapse" : "Expand"} ${label}`} title={`${chev.open ? "Collapse" : "Expand"} ${label}`} aria-expanded={chev.open} onClick={chev.onToggle}>
+          <Icon name={chev.open ? "down" : "right"} size={14} />
+        </button>
+      )}
     </div>
   );
 }

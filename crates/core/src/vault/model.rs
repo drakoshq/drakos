@@ -20,6 +20,9 @@ pub const AUTO_LOCK_MINUTES: [u32; 5] = [1, 5, 15, 30, 60];
 pub const CLIPBOARD_CLEAR_SECONDS: [u32; 4] = [10, 30, 60, 90];
 const MAX_PROJECT_NAME: usize = 64;
 const MAX_VAULT_NAME: usize = 64;
+const MAX_FULL_NAME: usize = 64;
+/// The largest profile picture the vault keeps, in bytes.
+pub const MAX_PICTURE_BYTES: usize = 65_536;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ModelError {
@@ -51,6 +54,12 @@ pub enum ModelError {
     BadSetting,
     #[error("Fix the lines with errors first")]
     EnvErrors,
+    #[error("Use 1–64 characters")]
+    BadFullName,
+    #[error("Use 2–32 characters: a–z, 0–9, dots and dashes")]
+    BadUsername,
+    #[error("Use a PNG, JPEG or WebP under 64 KB")]
+    BadPicture,
 }
 
 // ---- Shared vocabulary --------------------------------------------------
@@ -236,6 +245,71 @@ pub struct Settings {
     pub password_changed_at: String,
 }
 
+/// Who owns the vault: shown in the sidebar. Teams will add an email.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub full_name: String,
+    pub username: String,
+    #[serde(default, with = "b64_opt", skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Vec<u8>>,
+}
+
+impl Profile {
+    /// Trims the name, lowercases the username and checks every field.
+    fn checked(mut self) -> Result<Profile, ModelError> {
+        let name = self.full_name.trim();
+        let len = name.chars().count();
+        if len == 0 || len > MAX_FULL_NAME || name.chars().any(char::is_control) {
+            return Err(ModelError::BadFullName);
+        }
+        self.full_name = name.to_string();
+        let user = self.username.to_ascii_lowercase();
+        if !(2..=32).contains(&user.len())
+            || !user
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        {
+            return Err(ModelError::BadUsername);
+        }
+        self.username = user;
+        if let Some(p) = &self.picture
+            && (p.len() > MAX_PICTURE_BYTES || !is_picture(p))
+        {
+            return Err(ModelError::BadPicture);
+        }
+        Ok(self)
+    }
+}
+
+/// PNG, JPEG or WebP, by their first bytes.
+fn is_picture(b: &[u8]) -> bool {
+    b.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        || b.starts_with(&[0xFF, 0xD8, 0xFF])
+        || (b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP")
+}
+
+mod b64_opt {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(b) => s.serialize_str(&STANDARD.encode(b)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        Option::<String>::deserialize(d)?
+            .map(|s| {
+                STANDARD
+                    .decode(s)
+                    .map_err(|_| D::Error::custom("bad picture"))
+            })
+            .transpose()
+    }
+}
+
 // ---- Records (the sealed plaintext) ---------------------------------------
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -329,6 +403,7 @@ enum Record {
     Settings(Settings),
     Project(ProjectRec),
     Secret(SecretRec),
+    Profile(Profile),
     /// A kind from a newer Drakos: kept in the file, not touched.
     #[serde(other)]
     Unknown,
@@ -341,6 +416,7 @@ enum RecordRef<'a> {
     Settings(&'a Settings),
     Project(&'a ProjectRec),
     Secret(&'a SecretRec),
+    Profile(&'a Profile),
 }
 
 fn put(id: RowId, rec: RecordRef<'_>) -> Result<Change, ModelError> {
@@ -456,6 +532,9 @@ pub struct Vault {
     unlocked: Unlocked,
     meta: (RowId, Meta),
     settings: (RowId, Settings),
+    /// The first profile read; any others are removed on the next profile save.
+    profile: Option<(RowId, Profile)>,
+    extra_profiles: Vec<RowId>,
     projects: Vec<ProjectRec>,
     secrets: Vec<SecretRec>,
 }
@@ -505,6 +584,8 @@ impl Vault {
             unlocked,
             meta: (meta_id, meta),
             settings: (settings_id, settings),
+            profile: None,
+            extra_profiles: Vec::new(),
             projects: Vec::new(),
             secrets: Vec::new(),
         };
@@ -515,12 +596,16 @@ impl Vault {
         let unlocked = store.unlock(password, sk)?;
         let (mut meta, mut settings) = (None, None);
         let (mut projects, mut secrets) = (Vec::new(), Vec::new());
+        let (mut profile, mut extra_profiles) = (None, Vec::new());
         for (id, _, plain) in store.read_all(&unlocked)? {
             match serde_json::from_slice::<Record>(&plain).map_err(|_| VaultError::Corrupt)? {
                 Record::Meta(m) if meta.is_none() => meta = Some((id, m)),
                 Record::Settings(s) if settings.is_none() => settings = Some((id, s)),
                 Record::Project(p) if p.id == id => projects.push(p),
                 Record::Secret(s) if s.id == id => secrets.push(s),
+                // A spare profile is cosmetic: never a reason to refuse the vault.
+                Record::Profile(p) if profile.is_none() => profile = Some((id, p)),
+                Record::Profile(_) => extra_profiles.push(id),
                 Record::Unknown => {}
                 _ => return Err(VaultError::Corrupt),
             }
@@ -533,6 +618,8 @@ impl Vault {
             unlocked,
             meta,
             settings,
+            profile,
+            extra_profiles,
             projects,
             secrets,
         })
@@ -575,6 +662,25 @@ impl Vault {
         meta.vault_name = name.to_string();
         self.write(&[put(self.meta.0, RecordRef::Meta(&meta))?])?;
         self.meta.1 = meta;
+        Ok(())
+    }
+
+    pub fn profile(&self) -> Option<&Profile> {
+        self.profile.as_ref().map(|p| &p.1)
+    }
+
+    /// Replaces the profile, creating it on first save.
+    pub fn set_profile(&mut self, p: Profile) -> Result<(), ModelError> {
+        let p = p.checked()?;
+        let id = self
+            .profile
+            .as_ref()
+            .map_or_else(crypto::random_id, |(id, _)| *id);
+        let mut changes = vec![put(id, RecordRef::Profile(&p))?];
+        changes.extend(self.extra_profiles.iter().map(|&id| Change::Delete { id }));
+        self.write(&changes)?;
+        self.profile = Some((id, p));
+        self.extra_profiles.clear();
         Ok(())
     }
 

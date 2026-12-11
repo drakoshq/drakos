@@ -11,6 +11,7 @@ import {
   type HistoryEntry,
   type LoginDetail,
   type LoginsView,
+  type Profile,
   type ProjectNode,
   type Saved,
   type SearchIndex,
@@ -22,6 +23,7 @@ import {
   type TaskList,
   type UnlockResult,
   type VaultState,
+  type WindowApi,
   type Workspace,
 } from "./types";
 
@@ -43,6 +45,52 @@ export function valueOnLine(text: string, line: number): string {
 }
 
 /** Attach version refs to newest-first history: index counts per environment. */
+/** The vault's profile rules (drakos-core `Profile::checked`), plus the UI's leading "@". */
+function checkProfile(p: Profile): Profile {
+  const fullName = p.fullName.trim();
+  const len = [...fullName].length;
+  if (len === 0 || len > 64 || /\p{Cc}/u.test(fullName)) throw new Error("Use 1–64 characters");
+  const username = p.username.replace(/^@/, "").toLowerCase();
+  if (!/^[a-z0-9.-]{2,32}$/.test(username)) throw new Error("Use 2–32 characters: a–z, 0–9, dots and dashes");
+  if (p.picture !== null) {
+    const data = /^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/]+=*)$/.exec(p.picture)?.[1];
+    if (!data || Math.floor((data.length * 3) / 4) - (data.match(/=/g)?.length ?? 0) > 65_536) {
+      throw new Error("Use a PNG, JPEG or WebP under 64 KB");
+    }
+  }
+  return { fullName, username, picture: p.picture };
+}
+
+/** A pretend window: remembers whether it's maximised and lists every call for the screen tests. */
+function fakeWindow(): WindowApi {
+  let maximized = false;
+  const listeners = new Set<() => void>();
+  const record = (name: string) => {
+    const g = globalThis as unknown as { __drakosWindowCalls?: string[] };
+    (g.__drakosWindowCalls ??= []).push(name);
+  };
+  return {
+    async minimize() {
+      record("minimize");
+    },
+    async toggleMaximize() {
+      record("toggleMaximize");
+      maximized = !maximized;
+      listeners.forEach((cb) => cb());
+    },
+    async close() {
+      record("close");
+    },
+    async isMaximized() {
+      return maximized;
+    },
+    onResized(cb) {
+      listeners.add(cb);
+      return () => void listeners.delete(cb);
+    },
+  };
+}
+
 function withVersions(history: HistoryEntry[]): HistoryEntry[] {
   const totals = Object.fromEntries(ENVS.map((e) => [e, history.filter((h) => h.envs.includes(e)).length])) as Record<EnvName, number>;
   const seen = Object.fromEntries(ENVS.map((e) => [e, 0])) as Record<EnvName, number>;
@@ -73,6 +121,7 @@ function checkProjectName(name: string): string {
 }
 
 export class FakeBackend implements Backend {
+  readonly window = fakeWindow();
   private state: VaultState;
   private readonly now: Date;
   private secretsByPath = clone(fx.SECRETS);
@@ -81,6 +130,7 @@ export class FakeBackend implements Backend {
   private taskCounts = { ...fx.TASK_COUNTS };
   private settings_ = clone(fx.SETTINGS);
   private vaultName = fx.WORKSPACE.vaultName;
+  private profile_: Profile | null;
   private agents_ = clone(fx.AGENTS);
   private projects_: ProjectNode[];
   private history_ = clone(fx.HISTORY);
@@ -95,6 +145,7 @@ export class FakeBackend implements Backend {
     this.now = opts.now;
     this.needsKey = !!opts.needsSecretKey;
     this.projects_ = opts.empty ? [] : clone(fx.PROJECTS);
+    this.profile_ = opts.fresh ? null : { fullName: "Alex Morgan", username: "alex", picture: null };
     if (opts.empty) this.secretsByPath = {};
   }
 
@@ -410,6 +461,16 @@ export class FakeBackend implements Backend {
         since: this.now.toISOString(),
       });
     }
+  }
+
+  async profile() {
+    if (this.state !== "unlocked") throw new Error("locked");
+    return this.profile_ && { ...this.profile_ };
+  }
+
+  async setProfile(p: Profile) {
+    if (this.state !== "unlocked") throw new Error("locked");
+    this.profile_ = checkProfile(p);
   }
 
   async settings(): Promise<Settings> {

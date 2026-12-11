@@ -4,12 +4,18 @@ import { useBackend } from "../backend/context";
 import { Button } from "../components/Button";
 import { Field } from "../components/Field";
 import { Mark } from "../components/Mark";
+import { WindowControls } from "../shell/WindowControls";
 import { formatAge } from "../lib/time";
 
 export function Center({ width, children }: { width: number; children: ReactNode }) {
   return (
-    <div className="app" style={{ alignItems: "center", justifyContent: "center" }}>
-      <div style={{ width }}>{children}</div>
+    <div className="app">
+      <div className="gatebar" data-tauri-drag-region="deep">
+        <WindowControls />
+      </div>
+      <div className="gate">
+        <div style={{ width }}>{children}</div>
+      </div>
     </div>
   );
 }

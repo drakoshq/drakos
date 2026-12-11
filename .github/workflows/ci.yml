@@ -98,7 +98,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver xvfb
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver xvfb openbox xdotool x11-utils
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -148,7 +148,9 @@ jobs:
           sudo --integrity Medium npm run e2e -w e2e
       - name: Run e2e (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a npm run e2e -w e2e
+        # A window manager, so the frameless window can be moved, resized, maximised
+        # and minimised, and xdotool can drive it with real X input.
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" sh -c 'openbox & sleep 2; npm run e2e -w e2e'
 
   mac:
     name: mac (rust + smoke)

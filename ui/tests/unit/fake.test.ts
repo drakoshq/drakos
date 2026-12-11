@@ -115,3 +115,22 @@ test("the Emergency Kit can't be confirmed until it's saved or the key copied", 
   expect(await f.kitPending()).toBe(false);
   expect(await f.kitKey()).toBeNull();
 });
+
+test("fake profile: seeded, normalised and validated like the vault", async () => {
+  const f = fake();
+  await f.unlock(FAKE_PASSWORD);
+  expect(await f.profile()).toEqual({ fullName: "Alex Morgan", username: "alex", picture: null });
+  await f.setProfile({ fullName: "  Sam  ", username: "@Sam.K", picture: null });
+  expect(await f.profile()).toEqual({ fullName: "Sam", username: "sam.k", picture: null });
+  await expect(f.setProfile({ fullName: "Sam", username: "a", picture: null })).rejects.toThrow("Use 2–32 characters: a–z, 0–9, dots and dashes");
+  await expect(f.setProfile({ fullName: "Sam", username: "sam_k", picture: null })).rejects.toThrow("Use 2–32 characters: a–z, 0–9, dots and dashes");
+  await expect(f.setProfile({ fullName: " ", username: "sam", picture: null })).rejects.toThrow("Use 1–64 characters");
+  await expect(f.setProfile({ fullName: "x".repeat(65), username: "sam", picture: null })).rejects.toThrow("Use 1–64 characters");
+  await expect(f.setProfile({ fullName: "Sam", username: "sam", picture: "data:image/gif;base64,R0lGOD" })).rejects.toThrow("Use a PNG, JPEG or WebP under 64 KB");
+});
+
+test("a fresh fake has no profile", async () => {
+  const f = fake(true);
+  await f.createVault(FAKE_PASSWORD);
+  expect(await f.profile()).toBeNull();
+});

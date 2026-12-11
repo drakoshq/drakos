@@ -11,6 +11,7 @@ test.each([
   ["#/activity", { name: "activity", filter: "all" }],
   ["#/activity/needs-you", { name: "activity", filter: "needs-you" }],
   ["#/task/t-stripe", { name: "task", taskId: "t-stripe" }],
+  ["#/settings/profile", { name: "settings", page: "profile" }],
   ["#/settings/agents", { name: "settings", page: "agents" }],
   ["#/settings/general", { name: "settings", page: "general" }],
   ["#/settings/appearance", { name: "settings", page: "appearance" }],
