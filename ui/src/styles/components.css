@@ -26,7 +26,7 @@
 .sh{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0 8px;color:var(--dim);margin-top:6px}
 .ni{height:32px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:6px;color:var(--muted);font-size:14px}
 .ni.on{background:var(--sel);color:var(--text)}.ni .n{margin-left:auto;font-size:13px;color:var(--dim)}
-.ni .chev{width:14px;color:var(--faint);display:grid;place-items:center}
+.ni .chev{width:20px;height:20px;flex:none;margin-right:-4px;border-radius:4px;color:var(--faint);display:grid;place-items:center}.ni .chev:hover{color:var(--text)}
 .ni.sub{padding-left:30px}
 main{flex:1;min-width:0;padding:24px 28px;position:relative}
 .phead{display:flex;align-items:center;gap:12px;margin-bottom:20px}
@@ -179,6 +179,7 @@ main{overflow-y:auto}
 .ni:hover .niact,.ni:focus-within .niact,.ni .niact:has([aria-expanded=true]){opacity:1}
 .ni:has(.niact [aria-expanded=true]){z-index:5}
 .ni.hasact:hover .n,.ni.hasact:focus-within .n{visibility:hidden}
+.ni.haschev .niact{right:24px}
 .hist{position:relative}
 .hist .hact{position:absolute;right:0;top:6px;opacity:0;background:var(--side)}
 .hist:hover .hact,.hist:focus-within .hact{opacity:1}

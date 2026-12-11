@@ -169,23 +169,15 @@ interface NavItemProps {
   count?: number | string;
   icon?: IconName;
   sub?: boolean;
-  /** undefined: no chevron column; null: empty column; otherwise the expand toggle. */
-  chev?: { open: boolean; onToggle(): void } | null;
+  /** The expand toggle, at the end of the row: only for rows that have children. */
+  chev?: { open: boolean; onToggle(): void };
   /** A row menu button, shown on hover or focus in place of the count. */
   actions?: ReactNode;
 }
 
 export function NavItem({ label, href, active, count, icon, sub, chev, actions }: NavItemProps) {
   return (
-    <div className={`ni${active ? " on" : ""}${sub ? " sub" : ""}${actions ? " hasact" : ""}`}>
-      {chev !== undefined &&
-        (chev ? (
-          <button type="button" className="chev" aria-label={`${chev.open ? "Collapse" : "Expand"} ${label}`} title={`${chev.open ? "Collapse" : "Expand"} ${label}`} aria-expanded={chev.open} onClick={chev.onToggle}>
-            <Icon name={chev.open ? "down" : "right"} size={14} />
-          </button>
-        ) : (
-          <span className="chev" />
-        ))}
+    <div className={`ni${active ? " on" : ""}${sub ? " sub" : ""}${actions ? " hasact" : ""}${chev ? " haschev" : ""}`}>
       <a className="nilink" href={href} aria-current={active ? "page" : undefined}>
         {icon && <Icon name={icon} size={14} />}
         <span className="nilabel" title={label}>
@@ -194,6 +186,11 @@ export function NavItem({ label, href, active, count, icon, sub, chev, actions }
         {count !== undefined && <span className="n">{count}</span>}
       </a>
       {actions && <span className="niact">{actions}</span>}
+      {chev && (
+        <button type="button" className="chev" aria-label={`${chev.open ? "Collapse" : "Expand"} ${label}`} title={`${chev.open ? "Collapse" : "Expand"} ${label}`} aria-expanded={chev.open} onClick={chev.onToggle}>
+          <Icon name={chev.open ? "down" : "right"} size={14} />
+        </button>
+      )}
     </div>
   );
 }

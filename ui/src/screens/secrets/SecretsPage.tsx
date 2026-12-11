@@ -102,7 +102,6 @@ export function SecretsPage({ project }: { project: string[] }) {
             <div className="phead">
               <div className="grow" style={{ minWidth: 0 }}>
                 <h1 className="h24">{title}</h1>
-                <div className="l13 dim">{project.join(" / ")}</div>
               </div>
               <Seg<EnvName>
                 label="Environment"
@@ -220,7 +219,7 @@ function ProjectsSide({ active }: { active: string }) {
           count={n.count}
           icon={top ? "folder" : undefined}
           sub={!top}
-          chev={top ? (n.children.length ? { open: isOpen, onToggle: () => setOpen({ ...open, [id]: !isOpen }) } : null) : undefined}
+          chev={top && n.children.length ? { open: isOpen, onToggle: () => setOpen({ ...open, [id]: !isOpen }) } : undefined}
           actions={<ProjectActions path={path} top={top} onPick={pick} />}
         />,
       );
@@ -390,7 +389,6 @@ function EmptyProject({ title, onAdd }: { title: string; onAdd(mode: AddMode): v
       <div className="phead">
         <div className="grow">
           <h1 className="h24">{title}</h1>
-          <div className="l13 dim">No secrets</div>
         </div>
       </div>
       <div className="empty">

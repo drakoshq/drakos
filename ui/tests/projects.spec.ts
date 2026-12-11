@@ -258,3 +258,53 @@ test("a chosen option says it's chosen", async ({ page }) => {
   await expect(page.getByRole("menuitemradio", { name: "Production" })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("menuitemradio", { name: "Staging" })).toHaveAttribute("aria-checked", "false");
 });
+
+const row = (page: Page, name: string) => side(page).locator(".ni", { has: page.getByRole("link", { name: new RegExp(`^${name}(?![a-z-])`) }) }).first();
+const left = async (l: ReturnType<Page["locator"]>) => (await l.boundingBox())!.x;
+
+test("rows line up with their heading", async ({ page }) => {
+  await unlock(page);
+  const head = side(page).getByText("Projects", { exact: true });
+  const headText = await head.evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el.firstChild!);
+    return r.getBoundingClientRect().x;
+  });
+  expect(Math.abs((await left(row(page, "ledger").locator("svg").first())) - headText)).toBeLessThanOrEqual(1);
+});
+
+test("chevron only with subfolders, at the end", async ({ page }) => {
+  await unlock(page);
+  const harbor = row(page, "harbor");
+  const chev = harbor.getByRole("button", { name: /^(Expand|Collapse) harbor$/ });
+  await expect(chev).toHaveCount(1);
+  expect(await left(chev)).toBeGreaterThan(await left(harbor.locator(".n")));
+  await expect(row(page, "ledger").getByRole("button", { name: /^(Expand|Collapse)/ })).toHaveCount(0);
+});
+
+test("subfolder labels line up with the parent's label", async ({ page }) => {
+  await unlock(page);
+  const harbor = row(page, "harbor");
+  await harbor.getByRole("button", { name: "Expand harbor" }).click();
+  const parent = await left(harbor.locator(".nilabel"));
+  expect(Math.abs((await left(row(page, "mobile").locator(".nilabel"))) - parent)).toBeLessThanOrEqual(1);
+});
+
+test("row menu and chevron don't overlap", async ({ page }) => {
+  await unlock(page);
+  const harbor = row(page, "harbor");
+  await harbor.hover();
+  const menu = (await harbor.getByRole("button", { name: "harbor actions" }).boundingBox())!;
+  const chev = (await harbor.getByRole("button", { name: /^(Expand|Collapse) harbor$/ }).boundingBox())!;
+  expect(menu.x + menu.width <= chev.x || chev.x + chev.width <= menu.x).toBe(true);
+});
+
+test("title shown once", async ({ page }) => {
+  await unlock(page);
+  const head = page.locator("main .phead");
+  await expect(head.locator("h1")).toHaveText("api");
+  await expect(head.getByText("acme / api")).toHaveCount(0);
+  await page.getByRole("link", { name: /portfolio/ }).click();
+  await expect(page.getByText("No secrets yet")).toBeVisible();
+  await expect(page.locator("main .phead").getByText("No secrets", { exact: true })).toHaveCount(0);
+});
