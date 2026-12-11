@@ -13,6 +13,7 @@
     "@tauri-apps/cli": "2.13.0"
   },
   "overrides": {
+    "css-what": "8.1.0",
     "glob": "14.0.8",
     "minimatch": "11.0.11"
   }
