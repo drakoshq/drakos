@@ -12,6 +12,7 @@ fn main() {
             "vault_unlock",
             "vault_lock",
             "vault_touch",
+            "kit_saved",
             "password_strength",
             "workspace",
             "rename_vault",

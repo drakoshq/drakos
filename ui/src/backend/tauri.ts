@@ -65,6 +65,10 @@ export class TauriBackend implements Backend {
     return call<{ clearsInSeconds: number }>("copy_secret_key");
   }
 
+  kitSaved() {
+    return call<void>("kit_saved");
+  }
+
   saveEmergencyKit() {
     return call<Saved>("save_emergency_kit");
   }

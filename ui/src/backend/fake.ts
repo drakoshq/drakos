@@ -110,7 +110,10 @@ export class FakeBackend implements Backend {
   async unlock(password: string, secretKey?: string): Promise<UnlockResult> {
     const typed = secretKey?.trim();
     if (typed) {
-      if (!KEY_FORMAT.test(normKey(typed)) || normKey(typed) !== normKey(FAKE_SECRET_KEY)) return { ok: false, error: "bad-secret-key" };
+      // Like the app: a malformed key is the key's fault; a well-formed wrong one
+      // can't be told apart from a wrong password.
+      if (!KEY_FORMAT.test(normKey(typed))) return { ok: false, error: "bad-secret-key" };
+      if (normKey(typed) !== normKey(FAKE_SECRET_KEY)) return { ok: false, error: "wrong-password" };
     } else if (this.needsKey) {
       return { ok: false, error: "bad-secret-key" };
     }
@@ -129,6 +132,8 @@ export class FakeBackend implements Backend {
   async copySecretKey() {
     return { clearsInSeconds: this.settings_.clipboardClearSeconds };
   }
+
+  async kitSaved() {}
 
   async saveEmergencyKit(): Promise<Saved> {
     return "saved";

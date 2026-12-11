@@ -216,11 +216,15 @@ impl KdfParams {
         p: 4,
     };
 
+    /// The header's KDF settings are plaintext: bound them both ways, so a
+    /// tampered file can't make unlock run for hours or allocate gigabytes.
+    pub const MAX_M_KIB: u32 = 1024 * 1024;
+    pub const MAX_T: u32 = 10;
+
     pub fn is_allowed(&self) -> bool {
-        self.m_kib >= Self::FLOOR.m_kib
-            && self.t >= Self::FLOOR.t
+        (Self::FLOOR.m_kib..=Self::MAX_M_KIB).contains(&self.m_kib)
+            && (Self::FLOOR.t..=Self::MAX_T).contains(&self.t)
             && (1..=16).contains(&self.p)
-            && self.m_kib <= 4 * 1024 * 1024
     }
 }
 

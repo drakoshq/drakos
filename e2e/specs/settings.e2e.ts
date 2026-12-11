@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { $, browser, expect } from "@wdio/globals";
 import { cliPath } from "../wdio.conf";
-import { enterVault, freshVault } from "../support/vault";
+import { enterVault, freshVault, restartApp } from "../support/vault";
 
 const win = process.platform === "win32";
 
@@ -71,7 +71,7 @@ describe("Settings in the real app", () => {
     await $("button=Light").click();
     await expectBg("#ffffff");
     await savedScheme("light");
-    await browser.reloadSession();
+    await restartApp(cliPath);
     await expect($("label=Master password")).toBeDisplayed();
     await expectBg("#ffffff");
     await openVault();
@@ -81,7 +81,7 @@ describe("Settings in the real app", () => {
   });
 
   it("start at sign-in toggles the OS entry", async () => {
-    await browser.reloadSession();
+    await restartApp(cliPath);
     await openVault();
     await settings("General");
     const toggle = $('button[aria-label="Start Drakos when you sign in"]');
@@ -96,18 +96,18 @@ describe("Settings in the real app", () => {
 
   // Closing is driven through WM_CLOSE, which only Windows offers from a test.
   (win ? it : it.skip)("close keeps running in the tray, and quits when that's off", async () => {
-    await browser.reloadSession();
+    await restartApp(cliPath);
     await openVault();
     closeWindow();
     await new Promise((r) => setTimeout(r, 1500));
     expect(status()).toBe(0);
 
-    await browser.reloadSession();
+    await restartApp(cliPath);
     await openVault();
     await settings("General");
     await $('button[aria-label="Keep running when the window closes"]').click();
     closeWindow();
     expect(await waitFor(() => status() === 3, 5000)).toBe(true);
-    await browser.reloadSession();
+    await restartApp(cliPath);
   });
 });

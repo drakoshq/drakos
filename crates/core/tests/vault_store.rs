@@ -223,6 +223,31 @@ fn tamper_header_kdf_out_of_range() {
     assert_eq!(Store::open(&path).err(), Some(VaultError::Corrupt));
 }
 
+/// Raised KDF settings in a tampered header must fail fast, not hang unlock for
+/// hours or abort on a huge allocation.
+#[test]
+fn tamper_header_kdf_raised() {
+    let (_d, path) = vault();
+    Store::create(&path, PW, KDF).unwrap();
+    for (col, v) in [
+        ("kdf_t", 4_000_000_000_i64),
+        ("kdf_m", 4_194_304),
+        ("kdf_p", 64),
+    ] {
+        sql(&path, |c| {
+            c.execute("UPDATE header SET kdf_t = 4, kdf_m = 65536, kdf_p = 1", [])
+                .unwrap();
+            c.execute(&format!("UPDATE header SET {col} = ?1"), [v])
+                .unwrap();
+        });
+        assert_eq!(
+            Store::open(&path).err(),
+            Some(VaultError::Corrupt),
+            "{col} = {v}"
+        );
+    }
+}
+
 #[test]
 fn truncated_file() {
     let (_d, path) = vault();

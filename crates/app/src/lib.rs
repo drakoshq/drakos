@@ -205,6 +205,7 @@ pub fn run() {
             vault::vault_unlock,
             vault::vault_lock,
             vault::vault_touch,
+            vault::kit_saved,
             vault::password_strength,
             vault::workspace,
             vault::rename_vault,
@@ -283,6 +284,10 @@ pub fn run() {
 /// macOS: clicking the Dock icon (or relaunching) while the window is hidden
 /// in the menu bar sends Reopen to the running app rather than a second launch.
 fn on_run_event(app: &AppHandle, event: tauri::RunEvent) {
+    // A copied secret must not outlive the app on the clipboard.
+    if let tauri::RunEvent::Exit = event {
+        app.state::<vault::ClipState>().0.clear_now_if_ours();
+    }
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen { .. } = event {
         window::summon(app);

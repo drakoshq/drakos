@@ -1,5 +1,6 @@
 // Real-vault helpers for the e2e specs. The app runs with DRAKOS_DATA_DIR,
 // DRAKOS_KDF_FLOOR and a test keychain service (see wdio.conf.ts).
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { $, browser, expect } from "@wdio/globals";
@@ -14,14 +15,14 @@ let secretKey: string | null = null;
 export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   // Right after a session starts the page may not have loaded the app bridge yet.
   await browser.waitUntil(() => browser.execute(() => "__TAURI_INTERNALS__" in window), { timeout: 10_000 });
-  return browser.execute(
+  return (await browser.execute(
     async (c: string, a: Record<string, unknown> | undefined) => {
       const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke(cmd: string, args?: unknown): Promise<unknown> } }).__TAURI_INTERNALS__;
       return internals.invoke(c, a);
     },
     cmd,
     args,
-  ) as Promise<T>;
+  )) as T;
 }
 
 /** Remove the vault, so the app shows the create screen again. */
@@ -42,7 +43,8 @@ export async function enterVault() {
   } else if (state === "locked") {
     await unlockWith(PASSWORD);
   }
-  await expect($("a=Settings")).toBeDisplayed();
+  // Unlock runs Argon2id: about 3 s in a debug build, more on a busy runner.
+  await expect($("a=Settings")).toBeDisplayed({ wait: 20_000 });
 }
 
 /** Fill the unlock screen. The Secret Key field shows when this device's keychain has no key. */
@@ -61,4 +63,19 @@ export async function unlockWith(password: string) {
 /** Every file in the data folder, as one buffer. */
 export function dataBytes(): Buffer {
   return Buffer.concat(fs.readdirSync(dataDir()).map((f) => fs.readFileSync(path.join(dataDir(), f))));
+}
+
+const running = (cli: string) => spawnSync(cli, ["status"], { encoding: "utf8" }).status === 0;
+
+/**
+ * Restart the app. Ending a session closes the window, but "keep running"
+ * hides it instead, so the old app lingers; a new launch would hand over to it
+ * (single instance) and exit. Stop it first, then start a new session.
+ */
+export async function restartApp(cli: string) {
+  if (process.platform === "win32") spawnSync("taskkill", ["/IM", "drakos-app.exe", "/F"], { stdio: "ignore" });
+  else spawnSync("pkill", ["-x", "drakos-app"], { stdio: "ignore" });
+  const end = Date.now() + 10_000;
+  while (running(cli) && Date.now() < end) await new Promise((r) => setTimeout(r, 200));
+  await browser.reloadSession();
 }

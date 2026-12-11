@@ -122,7 +122,8 @@ test("wrong secret key message", async ({ page }) => {
   await page.clock.setFixedTime(FAKE_NOW);
   await page.goto("/?needsSecretKey#/unlock");
   await page.getByLabel("Master password").fill(FAKE_PASSWORD);
-  await page.getByLabel("Secret Key").fill("A3-AAAAAA-AAAAAA-AAAAAA-AAAAAA-AAAAAA");
+  // Not a Secret Key at all (too short): the key is what's wrong.
+  await page.getByLabel("Secret Key").fill("A3-AAAAAA-AAAA");
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(page.getByText("Wrong Secret Key")).toBeVisible();
   await page.getByLabel("Master password").fill("nope");
@@ -179,4 +180,36 @@ test("paste .env goes through the app's parser", async ({ page }) => {
   await dialog.getByRole("button", { name: "Add 2 secrets" }).click();
   await expect(page.getByText("Added 2 secrets")).toBeVisible();
   await expect(page.getByRole("row", { name: /NEW_ONE/ })).toBeVisible();
+});
+
+test("a well-formed but wrong Secret Key doesn't blame the password", async ({ page }) => {
+  // The app can't tell which half was wrong when both were typed.
+  await page.clock.setFixedTime(FAKE_NOW);
+  await page.goto("/?needsSecretKey#/unlock");
+  await page.getByLabel("Master password").fill(FAKE_PASSWORD);
+  await page.getByLabel("Secret Key").fill("A3-222222-222222-222222-222222-222222");
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect(page.getByText("Wrong password or Secret Key")).toBeVisible();
+});
+
+type Hook = { emit(name: string): void };
+const emitLocked = (page: Page) => page.evaluate(() => (window as unknown as { __drakosPrefs: Hook }).__drakosPrefs.emit("locked"));
+
+test("the app locking clears a revealed value and an open dialog", async ({ page }) => {
+  await unlock(page);
+  const panel = await openSecret(page, "RESEND_API_KEY");
+  await panel.getByRole("button", { name: "Reveal Production" }).click();
+  await expect(panel.getByText("resend_api_key_production_example")).toBeVisible();
+  await emitLocked(page);
+  await expect(page.getByLabel("Master password")).toBeVisible();
+  await expect(page.getByText("resend_api_key_production_example")).toHaveCount(0);
+
+  await page.getByLabel("Master password").fill(FAKE_PASSWORD);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await page.getByRole("button", { name: "Add" }).click();
+  await page.getByRole("menuitem", { name: "One secret" }).click();
+  await page.getByRole("dialog", { name: "Add secrets" }).getByLabel("Value").fill("typed-but-not-saved");
+  await emitLocked(page);
+  await expect(page.getByLabel("Master password")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });

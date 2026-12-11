@@ -98,8 +98,12 @@ pub struct VaultSession {
     kdf: Option<KdfParams>,
     vault: Option<Vault>,
     /// The Secret Key of a vault created in this run, for the Emergency Kit
-    /// when the keychain isn't available. Dropped on lock.
+    /// when the keychain isn't available. Dropped on lock once the Kit is saved.
     fresh_key: Option<Zeroizing<String>>,
+    /// Created, and the user hasn't confirmed saving the Emergency Kit. Until
+    /// then the new key may be the only copy: no auto-lock, and a manual lock
+    /// keeps it for this run.
+    kit_pending: bool,
     last_active: Instant,
     locked_at: String,
     name_hint: Option<String>,
@@ -118,6 +122,7 @@ impl VaultSession {
             kdf,
             vault: None,
             fresh_key: None,
+            kit_pending: false,
             last_active: Instant::now(),
             locked_at: drakos_core::vault::model::now_iso(),
             name_hint,
@@ -159,9 +164,18 @@ impl VaultSession {
             .and_then(|s| SecretKey::parse(&s).ok())
     }
 
+    /// The new vault's key while its Kit isn't saved yet.
+    fn pending_key(&self) -> Option<SecretKey> {
+        self.fresh_key
+            .as_ref()
+            .filter(|_| self.kit_pending)
+            .and_then(|k| SecretKey::parse(k).ok())
+    }
+
     /// Locked, and this device's keychain doesn't hold the vault's Secret Key.
     pub fn needs_secret_key(&self) -> bool {
         self.vault.is_none()
+            && self.pending_key().is_none()
             && Store::open(&self.path)
                 .is_ok_and(|s| self.stored_key(&s.header().vault_id).is_none())
     }
@@ -190,6 +204,7 @@ impl VaultSession {
         self.write_label(vault.name());
         self.vault = Some(vault);
         self.fresh_key = Some(shown.clone());
+        self.kit_pending = true;
         self.last_active = now;
         Ok(shown)
     }
@@ -215,6 +230,7 @@ impl VaultSession {
             Some(t) => SecretKey::parse(t).map_err(|_| SessionError::BadSecretKey)?,
             None => self
                 .stored_key(&vault_id)
+                .or_else(|| self.pending_key())
                 .ok_or(SessionError::NoSecretKey)?,
         };
         let vault = Vault::unlock(store, password, &sk)?;
@@ -230,7 +246,9 @@ impl VaultSession {
 
     /// Drops the vault (keys and values zeroise). `true` if it was unlocked.
     pub fn lock(&mut self) -> bool {
-        self.fresh_key = None;
+        if !self.kit_pending {
+            self.fresh_key = None;
+        }
         match self.vault.take() {
             Some(v) => {
                 self.name_hint = Some(v.name().to_string());
@@ -240,6 +258,11 @@ impl VaultSession {
             }
             None => false,
         }
+    }
+
+    /// The user confirmed they saved the Emergency Kit.
+    pub fn kit_saved(&mut self) {
+        self.kit_pending = false;
     }
 
     pub fn touch(&mut self, now: Instant) {
@@ -256,7 +279,7 @@ impl VaultSession {
         let s = v.settings();
         let idle = mono.saturating_duration_since(self.last_active)
             >= Duration::from_secs(u64::from(s.auto_lock_minutes) * 60);
-        if idle || (slept && s.lock_on_sleep) {
+        if (idle || (slept && s.lock_on_sleep)) && !self.kit_pending {
             return self.lock();
         }
         false
@@ -308,6 +331,10 @@ impl VaultSession {
 }
 
 // ---- Tauri state and commands ---------------------------------------------
+//
+// Every command that touches the session runs off the main thread
+// (`command(async)`): unlock holds the session for seconds of Argon2id, and a
+// command waiting for it on the main thread would freeze the window.
 
 pub struct SessionState(pub Arc<Mutex<VaultSession>>);
 
@@ -361,13 +388,13 @@ pub struct StateView {
     needs_secret_key: bool,
 }
 
-#[tauri::command]
-pub fn vault_state(state: State<'_, SessionState>) -> StateView {
+#[tauri::command(async)]
+pub fn vault_state(state: State<'_, SessionState>) -> Res<StateView> {
     let s = state.get();
-    StateView {
+    Ok(StateView {
         state: s.state(),
         needs_secret_key: s.needs_secret_key(),
-    }
+    })
 }
 
 #[derive(Serialize)]
@@ -432,14 +459,23 @@ pub async fn vault_unlock(
     }
 }
 
-#[tauri::command]
-pub fn vault_lock(app: AppHandle) {
+#[tauri::command(async)]
+pub fn vault_lock(app: AppHandle) -> Res<()> {
     lock_and_notify(&app);
+    Ok(())
 }
 
-#[tauri::command]
-pub fn vault_touch(state: State<'_, SessionState>) {
+/// The Emergency Kit screen's "Open vault": the user has saved the Kit.
+#[tauri::command(async)]
+pub fn kit_saved(state: State<'_, SessionState>) -> Res<()> {
+    state.get().kit_saved();
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn vault_touch(state: State<'_, SessionState>) -> Res<()> {
     state.get().touch(Instant::now());
+    Ok(())
 }
 
 #[tauri::command]
@@ -447,12 +483,12 @@ pub fn password_strength(password: String) -> u8 {
     score_password(&Zeroizing::new(password))
 }
 
-#[tauri::command]
-pub fn workspace(state: State<'_, SessionState>) -> Workspace {
-    state.get().workspace()
+#[tauri::command(async)]
+pub fn workspace(state: State<'_, SessionState>) -> Res<Workspace> {
+    Ok(state.get().workspace())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_vault(state: State<'_, SessionState>, name: String) -> Res<()> {
     with(&state, |s| s.rename(&name))
 }
@@ -462,7 +498,7 @@ pub struct VaultInfo {
     path: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_info(state: State<'_, SessionState>) -> Res<VaultInfo> {
     with(&state, |s| {
         s.vault()?;
@@ -473,7 +509,7 @@ pub fn vault_info(state: State<'_, SessionState>) -> Res<VaultInfo> {
 }
 
 /// Opens the folder with the vault file selected.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn show_vault_file(state: State<'_, SessionState>) -> Res<()> {
     let path = with(&state, |s| {
         s.vault()?;
@@ -501,7 +537,7 @@ fn reveal_in_folder(path: &Path) -> std::io::Result<()> {
     child.map(|_| ())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_project(
     state: State<'_, SessionState>,
     parent: Option<Vec<String>>,
@@ -512,26 +548,26 @@ pub fn create_project(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_project(state: State<'_, SessionState>, path: Vec<String>, name: String) -> Res<()> {
     with(&state, |s| {
         Ok(s.vault_mut()?.rename_project(&path, &name)?)
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_project(state: State<'_, SessionState>, path: Vec<String>) -> Res<()> {
     with(&state, |s| Ok(s.vault_mut()?.delete_project(&path)?))
 }
 
 /// `env` is part of the UI's call; the view covers every environment.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn secrets(state: State<'_, SessionState>, project: Vec<String>, env: Env) -> Res<SecretsView> {
     let _ = env;
     with(&state, |s| Ok(s.vault()?.view(&project)?))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn secret_detail(
     state: State<'_, SessionState>,
     project: Vec<String>,
@@ -540,7 +576,7 @@ pub fn secret_detail(
     with(&state, |s| Ok(s.vault()?.detail(&project, &name)?))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reveal(
     state: State<'_, SessionState>,
     project: Vec<String>,
@@ -558,7 +594,7 @@ pub struct Copied {
     clears_in_seconds: u32,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn copy_secret(
     state: State<'_, SessionState>,
     clip: State<'_, ClipState>,
@@ -582,7 +618,7 @@ pub fn copy_secret(
 }
 
 /// The Emergency Kit screen's Copy: kept out of clipboard history, cleared on schedule.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn copy_secret_key(state: State<'_, SessionState>, clip: State<'_, ClipState>) -> Res<Copied> {
     let (key, secs) = with(&state, |s| {
         Ok((
@@ -598,7 +634,7 @@ pub fn copy_secret_key(state: State<'_, SessionState>, clip: State<'_, ClipState
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_env(
     state: State<'_, SessionState>,
     text: String,
@@ -616,7 +652,7 @@ pub struct EntryIn {
     value: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_secrets(
     state: State<'_, SessionState>,
     project: Vec<String>,
@@ -633,7 +669,7 @@ pub fn add_secrets(
 }
 
 /// Paste .env: parsed here, all or nothing. Returns how many were added.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_env(
     state: State<'_, SessionState>,
     project: Vec<String>,
@@ -646,7 +682,7 @@ pub fn add_env(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_secret(
     state: State<'_, SessionState>,
     project: Vec<String>,
@@ -661,7 +697,7 @@ pub fn set_secret(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_secret(
     state: State<'_, SessionState>,
     project: Vec<String>,
@@ -672,7 +708,7 @@ pub fn delete_secret(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restore_version(
     state: State<'_, SessionState>,
     project: Vec<String>,
@@ -685,7 +721,7 @@ pub fn restore_version(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_index(state: State<'_, SessionState>) -> Res<Vec<SearchSecret>> {
     with(&state, |s| Ok(s.vault()?.search_index()))
 }
@@ -700,7 +736,7 @@ pub struct SettingsView {
     biometric_before_reveal: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings(state: State<'_, SessionState>) -> Res<SettingsView> {
     with(&state, |s| {
         Ok(SettingsView {
@@ -734,7 +770,7 @@ pub fn apply_setting(
     Ok(v.update_settings(s)?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_setting(
     state: State<'_, SessionState>,
     key: String,
@@ -891,6 +927,7 @@ mod tests {
     fn typed_secret_key_saved_after_unlock() {
         let mut t = session();
         let sk = t.s.create(PW, Instant::now()).unwrap();
+        t.s.kit_saved();
         let id = vault_id(&t);
         t.keys.delete(&id);
         t.s.lock();
@@ -908,6 +945,7 @@ mod tests {
         let v = t.s.vault_mut().unwrap();
         v.rename("Work").unwrap();
         v.create_project(None, "acme").unwrap();
+        t.s.kit_saved();
         assert!(t.s.lock());
         assert!(!t.s.lock(), "already locked");
         assert_eq!(t.s.state(), VaultState::Locked);
@@ -960,11 +998,70 @@ mod tests {
         assert_eq!(label, "Work");
     }
 
+    /// A keychain that can't store anything (Linux without a Secret Service).
+    struct NoKeychain;
+    impl KeyStore for NoKeychain {
+        fn get(&self, _: &str) -> Option<Zeroizing<String>> {
+            None
+        }
+        fn set(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn delete(&self, _: &str) {}
+    }
+
+    #[test]
+    fn the_new_secret_key_survives_until_the_kit_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = VaultSession::new(dir.path(), Arc::new(NoKeychain), Some(KdfParams::FLOOR));
+        let (m, w) = (Instant::now(), SystemTime::now());
+        let sk = s.create(PW, m).unwrap();
+        // Reading the Kit isn't activity, but it mustn't auto-lock away the only copy.
+        let mut at = Duration::ZERO;
+        while at < 20 * MIN {
+            at += Duration::from_secs(20);
+            assert!(
+                !s.tick(m + at, w + at),
+                "auto-locked on the Kit screen at {at:?}"
+            );
+        }
+        // Locked by hand (tray) before saving: the key is still known this run.
+        assert!(s.lock());
+        assert!(!s.needs_secret_key());
+        s.unlock(PW, None, m + at).unwrap();
+        assert_eq!(&*s.secret_key().unwrap(), &*sk);
+        // Saved: from now on it's the user's to keep.
+        s.kit_saved();
+        assert_eq!(
+            tick_until_from(&mut s, m, w, at, at + 10 * MIN),
+            Some(at + 5 * MIN)
+        );
+        assert!(s.needs_secret_key());
+    }
+
+    fn tick_until_from(
+        s: &mut VaultSession,
+        m: Instant,
+        w: SystemTime,
+        from: Duration,
+        to: Duration,
+    ) -> Option<Duration> {
+        let mut at = from;
+        while at < to {
+            at += Duration::from_secs(20);
+            if s.tick(m + at, w + at) {
+                return Some(at);
+            }
+        }
+        None
+    }
+
     #[test]
     fn auto_lock_after_idle() {
         let mut t = session();
         let (m, w) = (Instant::now(), SystemTime::now());
         t.s.create(PW, m).unwrap();
+        t.s.kit_saved();
         // Default: 5 minutes. The first tick at or past 300 s locks.
         assert_eq!(
             tick_until(&mut t, m, w, Duration::ZERO, 10 * MIN),
@@ -978,6 +1075,7 @@ mod tests {
         let mut t = session();
         let (m, w) = (Instant::now(), SystemTime::now());
         t.s.create(PW, m).unwrap();
+        t.s.kit_saved();
         assert_eq!(tick_until(&mut t, m, w, Duration::ZERO, 4 * MIN), None);
         t.s.touch(m + 4 * MIN);
         assert_eq!(tick_until(&mut t, m, w, 4 * MIN, 20 * MIN), Some(9 * MIN));
@@ -988,6 +1086,7 @@ mod tests {
         let mut t = session();
         let (m, w) = (Instant::now(), SystemTime::now());
         t.s.create(PW, m).unwrap();
+        t.s.kit_saved();
         apply_setting(
             t.s.vault_mut().unwrap(),
             "autoLockMinutes",
@@ -1005,6 +1104,7 @@ mod tests {
         let mut t = session();
         let (m, w) = (Instant::now(), SystemTime::now());
         t.s.create(PW, m).unwrap();
+        t.s.kit_saved();
         assert!(!t.s.tick(m + Duration::from_secs(5), w + Duration::from_secs(5)));
         // The machine slept for an hour: the monotonic clock barely moved.
         assert!(t.s.tick(m + Duration::from_secs(10), w + Duration::from_secs(3600)));
@@ -1060,6 +1160,7 @@ mod tests {
         t.keys.delete(&vault_id(&t));
         let pdf = t.s.kit().unwrap();
         assert!(pdf.windows(sk.len()).any(|w| w == sk.as_bytes()));
+        t.s.kit_saved();
         t.s.lock();
         t.s.unlock(PW, Some(&sk), Instant::now()).unwrap();
         t.keys.delete(&vault_id(&t));

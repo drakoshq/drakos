@@ -60,7 +60,10 @@ export function EmergencyKit() {
         full
         disabled={!saved}
         style={{ marginTop: 20 }}
-        onClick={() => navigate({ name: "secrets", project: lastProject })}
+        onClick={async () => {
+          await backend.kitSaved().catch(() => {});
+          navigate({ name: "secrets", project: lastProject });
+        }}
       >
         Open vault
       </Button>

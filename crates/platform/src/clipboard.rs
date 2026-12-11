@@ -17,6 +17,16 @@ pub enum ClipError {
 /// keep serving the contents, so the handle lives as long as the app.
 pub struct Clipboard {
     inner: Arc<Mutex<Option<arboard::Clipboard>>>,
+    /// Hash of the last value we copied, so quitting can clear it early.
+    last: Mutex<Option<[u8; 32]>>,
+}
+
+/// Clear the clipboard if it still holds the value with this hash.
+fn clear_if(cb: &mut arboard::Clipboard, want: &[u8; 32]) {
+    let now = cb.get_text().map(Zeroizing::new);
+    if now.is_ok_and(|t| digest(&t) == *want) {
+        let _ = cb.clear();
+    }
 }
 
 fn lock(m: &Mutex<Option<arboard::Clipboard>>) -> MutexGuard<'_, Option<arboard::Clipboard>> {
@@ -53,6 +63,7 @@ impl Clipboard {
     pub fn new() -> Self {
         Clipboard {
             inner: Arc::new(Mutex::new(None)),
+            last: Mutex::new(None),
         }
     }
 
@@ -68,21 +79,34 @@ impl Clipboard {
             set_excluded(cb, value).map_err(|_| ClipError::Unavailable)?;
         }
         let want = digest(value);
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(want);
         let inner = Arc::clone(&self.inner);
         std::thread::Builder::new()
             .name("drakos-clipboard-clear".into())
             .spawn(move || {
                 std::thread::sleep(clear_after);
-                let mut guard = lock(&inner);
-                if let Some(cb) = guard.as_mut() {
-                    let now = cb.get_text().map(Zeroizing::new);
-                    if now.is_ok_and(|t| digest(&t) == want) {
-                        let _ = cb.clear();
-                    }
+                if let Some(cb) = lock(&inner).as_mut() {
+                    clear_if(cb, &want);
                 }
             })
             .map_err(|_| ClipError::Unavailable)?;
         Ok(())
+    }
+
+    /// On quit: the clear timers die with the process, so clear our last copy
+    /// now if it's still on the clipboard. Something the user copied stays.
+    pub fn clear_now_if_ours(&self) {
+        let Some(want) = self
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        else {
+            return;
+        };
+        if let Some(cb) = lock(&self.inner).as_mut() {
+            clear_if(cb, &want);
+        }
     }
 }
 
@@ -160,5 +184,19 @@ mod tests {
         assert_eq!(read(), "drakos-test-value-4");
         std::thread::sleep(wait * 3);
         assert_eq!(read(), "");
+
+        // Quitting before the timer: clear now, but only our own copy.
+        clip.copy_secret("drakos-test-value-5", Duration::from_secs(600))
+            .unwrap();
+        clip.clear_now_if_ours();
+        assert_eq!(read(), "", "cleared on quit");
+        clip.copy_secret("drakos-test-value-6", Duration::from_secs(600))
+            .unwrap();
+        arboard::Clipboard::new()
+            .unwrap()
+            .set_text("the user's own text")
+            .unwrap();
+        clip.clear_now_if_ours();
+        assert_eq!(read(), "the user's own text");
     }
 }

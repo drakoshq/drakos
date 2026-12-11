@@ -156,6 +156,8 @@ export interface Backend {
   touch(): Promise<void>;
   passwordStrength(password: string): Promise<0 | 1 | 2 | 3 | 4>;
   copySecretKey(): Promise<{ clearsInSeconds: number }>;
+  /** The user saved the Emergency Kit: auto-lock may resume. */
+  kitSaved(): Promise<void>;
   saveEmergencyKit(): Promise<Saved>;
 
   workspace(): Promise<Workspace>;

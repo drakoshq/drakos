@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { $, browser, expect } from "@wdio/globals";
 import { cliPath } from "../wdio.conf";
-import { PASSWORD, dataBytes, enterVault, freshVault, invoke, unlockWith } from "../support/vault";
+import { PASSWORD, dataBytes, enterVault, freshVault, invoke, restartApp, unlockWith } from "../support/vault";
 
 const win = process.platform === "win32";
 const NAME = "STRIPE_KEY";
@@ -42,7 +42,7 @@ describe("The real vault", () => {
   });
 
   it("a secret survives a restart; the keychain means the password is enough", async () => {
-    await browser.reloadSession();
+    await restartApp(cliPath);
     await expect($("h1=My vault")).toBeDisplayed();
     // Windows and macOS keep the Secret Key in the keychain; Linux CI has no
     // Secret Service, so there the screen asks for it.
@@ -59,13 +59,18 @@ describe("The real vault", () => {
     await expect($(`td=${NAME}`)).toBeDisplayed();
   });
 
-  it("lock clears the screen and drakos status says locked", async () => {
+  it("the app locking clears a revealed value; drakos status says locked", async () => {
     await $(`td=${NAME}`).click();
-    await expect($(`aside[aria-label="${NAME}"]`)).toBeDisplayed();
-    await $('button[aria-label^="Lock"]').click();
+    const panel = await $(`aside[aria-label="${NAME}"]`);
+    await expect(panel).toBeDisplayed();
+    await panel.$('button[aria-label="Reveal Production"]').click();
+    await expect(panel.$(`span=${VALUE}`)).toBeDisplayed();
+    // Locked by the app (as auto-lock, sleep and the tray do), not the button.
+    await invoke("vault_lock");
     await expect($("label=Master password")).toBeDisplayed();
     expect(await $(`td=${NAME}`).isExisting()).toBe(false);
     expect(await $(`aside[aria-label="${NAME}"]`).isExisting()).toBe(false);
+    expect(await browser.execute((v: string) => document.body.innerText.includes(v), VALUE)).toBe(false);
     expect(status()).toMatch(/· locked/);
     // Locked, the commands refuse.
     const refused = await browser.execute(async () => {
@@ -86,7 +91,12 @@ describe("The real vault", () => {
     await row.moveTo(); // row actions show on hover
     await row.$('button[aria-label="Copy value"]').click();
     expect(await waitFor(() => clipboard() === VALUE, 3000)).toBe(true);
+    // Locking doesn't cancel the clear.
+    await invoke("vault_lock");
+    await expect($("label=Master password")).toBeDisplayed();
     expect(await waitFor(() => clipboard() === "", 15_000)).toBe(true);
+    await unlockWith(PASSWORD);
+    await expect($(`td=${NAME}`)).toBeDisplayed();
   });
 
   it("the vault file contains no secret names, values or projects", async () => {

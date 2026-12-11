@@ -46,7 +46,7 @@ export function Unlock() {
     if (result.error === "bad-secret-key") {
       setNeedsKey(true);
       setKeyError("Wrong Secret Key");
-    } else setError("Wrong password");
+    } else setError(needsKey ? "Wrong password or Secret Key" : "Wrong password");
   }
 
   return (
