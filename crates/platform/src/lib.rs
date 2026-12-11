@@ -1,4 +1,9 @@
-//! Drakos OS adapters. Step 0 has the IPC transport; keychain, biometrics,
-//! clipboard and lock events arrive in later steps.
+//! Drakos OS adapters: the IPC transport, the keychain, the clipboard and sleep
+//! detection. Biometrics arrive with release prep.
 
+#[cfg(feature = "desktop")]
+pub mod clipboard;
 pub mod ipc;
+#[cfg(feature = "desktop")]
+pub mod keychain;
+pub mod sleep;

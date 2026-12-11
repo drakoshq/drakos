@@ -2,23 +2,14 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { $, $$, browser, expect } from "@wdio/globals";
+import { $, browser, expect } from "@wdio/globals";
 import { cliPath } from "../wdio.conf";
+import { enterVault, freshVault, restartApp } from "../support/vault";
 
-const PASSWORD = "orbit-velvet-lantern-crisp";
 const win = process.platform === "win32";
 
-/** Fresh app session: the fake vault starts empty, so walk through creation. */
-async function openVault() {
-  await expect($("h1=Create a master password")).toBeDisplayed();
-  const [password, confirm] = await $$("input");
-  await password!.setValue(PASSWORD);
-  await confirm!.setValue(PASSWORD);
-  await $("button=Continue").click();
-  await $('button[role="checkbox"]').click();
-  await $("button=Open vault").click();
-  await expect($("td=RESEND_API_KEY")).toBeDisplayed();
-}
+/** Create the vault the first time, unlock it after a restart. */
+const openVault = enterVault;
 
 async function settings(page: "General" | "Appearance") {
   await $("a=Settings").click();
@@ -70,14 +61,18 @@ function autostartEntry(): boolean {
 }
 
 describe("Settings in the real app", () => {
+  before(async () => {
+    await freshVault();
+  });
+
   it("light scheme survives a restart", async () => {
     await openVault();
     await settings("Appearance");
     await $("button=Light").click();
     await expectBg("#ffffff");
     await savedScheme("light");
-    await browser.reloadSession();
-    await expect($("h1=Create a master password")).toBeDisplayed();
+    await restartApp(cliPath);
+    await expect($("label=Master password")).toBeDisplayed();
     await expectBg("#ffffff");
     await openVault();
     await settings("Appearance");
@@ -86,7 +81,7 @@ describe("Settings in the real app", () => {
   });
 
   it("start at sign-in toggles the OS entry", async () => {
-    await browser.reloadSession();
+    await restartApp(cliPath);
     await openVault();
     await settings("General");
     const toggle = $('button[aria-label="Start Drakos when you sign in"]');
@@ -101,18 +96,18 @@ describe("Settings in the real app", () => {
 
   // Closing is driven through WM_CLOSE, which only Windows offers from a test.
   (win ? it : it.skip)("close keeps running in the tray, and quits when that's off", async () => {
-    await browser.reloadSession();
+    await restartApp(cliPath);
     await openVault();
     closeWindow();
     await new Promise((r) => setTimeout(r, 1500));
     expect(status()).toBe(0);
 
-    await browser.reloadSession();
+    await restartApp(cliPath);
     await openVault();
     await settings("General");
     await $('button[aria-label="Keep running when the window closes"]').click();
     closeWindow();
     expect(await waitFor(() => status() === 3, 5000)).toBe(true);
-    await browser.reloadSession();
+    await restartApp(cliPath);
   });
 });

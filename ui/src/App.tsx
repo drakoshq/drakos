@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppContext, type AppState } from "./app/AppContext";
 import { LayerProvider } from "./app/layers";
 import { ToastProvider } from "./app/toast";
@@ -17,6 +17,8 @@ import { useLastProject } from "./shell/Shell";
 import { usePrefs } from "./prefs/AppearanceProvider";
 
 const home = (): Route => ({ name: "secrets", project: useLastProject().lastProject });
+/** Activity postpones auto-lock; tell the app at most this often. */
+const TOUCH_MS = 15_000;
 
 /** Where a requested route actually lands, given the vault state. */
 export function resolve(route: Route | null, vault: VaultState, hasSecretKey: boolean): Route {
@@ -61,17 +63,70 @@ export function App() {
     setHash(next);
   }, []);
 
-  const lock = useCallback(async () => {
-    await backend.lock();
+  // Drop everything on screen: panels, menus and revealed values go with the remount.
+  // Once per lock: the Lock button's reply and the app's "locked" event both land
+  // here, and a second remount would replace the unlock screen just after it appeared.
+  const isLocked = useRef(false);
+  useEffect(() => {
+    isLocked.current = vault === "locked";
+  }, [vault]);
+  const lockedUi = useCallback(() => {
+    if (isLocked.current) return;
+    isLocked.current = true;
     setVault("locked");
     setSecretKey(null);
     setSession((s) => s + 1);
     navigate({ name: "unlock" });
-  }, [backend, navigate]);
+  }, [navigate]);
 
-  // The tray's Lock item.
+  const lock = useCallback(async () => {
+    await backend.lock();
+    lockedUi();
+  }, [backend, lockedUi]);
+
+  // The tray's Lock item, auto-lock and lock on sleep: the app has already locked.
   const { store } = usePrefs();
   useEffect(() => store.onEvent("lock", () => vault === "unlocked" && void lock()), [store, lock, vault]);
+  useEffect(() => store.onEvent("locked", () => vault === "unlocked" && lockedUi()), [store, lockedUi, vault]);
+
+  // After an unlock or create reply, match what the app really has: a lock from
+  // the tray or sleep can land while the request runs, and its event may arrive first.
+  const stillUnlocked = useCallback(async () => {
+    const now = await backend.vaultState().catch(() => "locked" as const);
+    if (now !== "unlocked") lockedUi();
+    return now === "unlocked";
+  }, [backend, lockedUi]);
+
+  // A new vault's Emergency Kit that wasn't confirmed: back to it.
+  const showPendingKit = useCallback(async () => {
+    const key = await backend.kitKey().catch(() => null);
+    if (!key) return false;
+    setSecretKey(key);
+    setVault("unlocked");
+    navigate({ name: "kit" });
+    return true;
+  }, [backend, navigate]);
+
+  // Quit or close while the only copy of a new Secret Key is in memory.
+  useEffect(() => store.onEvent("kit-required", () => vault === "unlocked" && void showPendingKit()), [store, showPendingKit, vault]);
+
+  // Pointer and key activity keeps the vault open (throttled).
+  const lastTouch = useRef(0);
+  useEffect(() => {
+    if (vault !== "unlocked") return;
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - lastTouch.current < TOUCH_MS) return;
+      lastTouch.current = now;
+      void backend.touch().catch(() => {});
+    };
+    window.addEventListener("pointerdown", onActivity, true);
+    window.addEventListener("keydown", onActivity, true);
+    return () => {
+      window.removeEventListener("pointerdown", onActivity, true);
+      window.removeEventListener("keydown", onActivity, true);
+    };
+  }, [backend, vault]);
 
   const state = useMemo<AppState | null>(
     () =>
@@ -82,12 +137,15 @@ export function App() {
         version,
         invalidate: () => setVersion((v) => v + 1),
         secretKey,
-        vaultCreated: (key) => {
+        vaultCreated: async (key) => {
+          if (!(await stillUnlocked())) return;
           setSecretKey(key);
           setVault("unlocked");
           navigate({ name: "kit" });
         },
-        unlocked: () => {
+        unlocked: async () => {
+          if (!(await stillUnlocked())) return;
+          if (await showPendingKit()) return;
           setVault("unlocked");
           navigate(home());
         },
@@ -104,7 +162,7 @@ export function App() {
         pendingAdd,
         clearPendingAdd: () => setPendingAdd(null),
       },
-    [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd],
+    [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd, stillUnlocked, showPendingKit],
   );
 
   if (!state || !route) return <div className="app" />;

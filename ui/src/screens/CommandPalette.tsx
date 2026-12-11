@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useApp, useData } from "../app/AppContext";
 import { useLayer } from "../app/layers";
@@ -33,7 +33,10 @@ export function CommandPalette({ path, onClose }: { path: string[]; onClose(): v
   const settings = useData(() => backend.settings(), []);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
   useLayer(onClose, true);
+  // Focus after the layer has recorded what opened it (autoFocus would run first).
+  useEffect(() => input.current?.focus(), []);
 
   const results = useMemo(
     () => (index ? searchAll(query, index, { defaultAgent: settings?.defaultAgent ?? "Claude Code", path }) : null),
@@ -55,8 +58,12 @@ export function CommandPalette({ path, onClose }: { path: string[]; onClose(): v
       const { path: p, name, set } = row.hit;
       if (open) return openSecret(p, name);
       const env = set.Production ? "Production" : (ENVS.find((e) => set[e]) ?? "Production");
-      const { clearsInSeconds } = await backend.copySecret(p, name, env);
-      toast(`Copied ${name}`, `· clears in ${clearsInSeconds}s`);
+      try {
+        const { clearsInSeconds } = await backend.copySecret(p, name, env);
+        toast(`Copied ${name}`, `· clears in ${clearsInSeconds}s`);
+      } catch {
+        toast(`Couldn't copy ${name}`);
+      }
     } else if (row.kind === "login") {
       navigate({ name: "logins", loginId: row.hit.loginId });
     } else {
@@ -65,7 +72,11 @@ export function CommandPalette({ path, onClose }: { path: string[]; onClose(): v
   }
 
   function onKey(e: React.KeyboardEvent) {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    // The search field is the palette's only stop: Tab stays in it.
+    if (e.key === "Tab") {
+      e.preventDefault();
+      input.current?.focus();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (rows.length) setActive((a) => (a + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length);
     } else if (e.key === "Enter" && rows[active]) {
@@ -97,7 +108,7 @@ export function CommandPalette({ path, onClose }: { path: string[]; onClose(): v
             aria-label="Search secrets, logins and actions"
             placeholder="Search secrets, logins and actions"
             value={query}
-            autoFocus
+            ref={input}
             spellCheck={false}
             onChange={(e) => setQuery(e.target.value)}
           />

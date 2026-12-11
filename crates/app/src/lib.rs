@@ -2,8 +2,10 @@
 //! through allow-listed Tauri commands.
 
 mod ipc_handler;
+mod kit;
 mod prefs;
 mod system;
+mod vault;
 mod window;
 
 use std::collections::BTreeMap;
@@ -13,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use drakos_platform::ipc::{Endpoint, ServeError, serve};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use prefs::{Prefs, PrefsView, ShortcutError, ShortcutId};
 use window::StartState;
@@ -60,6 +62,31 @@ fn prefs_path(app: &AppHandle) -> tauri::Result<PathBuf> {
     Ok(dir.join("prefs.json"))
 }
 
+/// `$DRAKOS_DATA_DIR` (tests) or the OS app-data folder.
+fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    match std::env::var_os("DRAKOS_DATA_DIR") {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => app.path().app_data_dir(),
+    }
+}
+
+/// Debug builds may skip Argon2id tuning (`DRAKOS_KDF_FLOOR=1`) so tests create
+/// vaults quickly. Release builds always tune.
+fn test_kdf() -> Option<drakos_core::crypto::KdfParams> {
+    (cfg!(debug_assertions) && std::env::var_os("DRAKOS_KDF_FLOOR").is_some())
+        .then_some(drakos_core::crypto::KdfParams::FLOOR)
+}
+
+/// The OS keychain. Debug builds may use another service name
+/// (`DRAKOS_KEYCHAIN_SERVICE`) so test runs never touch real entries.
+fn keychain() -> drakos_platform::keychain::OsKeyStore {
+    use drakos_platform::keychain::OsKeyStore;
+    match std::env::var("DRAKOS_KEYCHAIN_SERVICE") {
+        Ok(s) if cfg!(debug_assertions) && !s.is_empty() => OsKeyStore::with_service(&s),
+        _ => OsKeyStore::default(),
+    }
+}
+
 /// Apply preferences to the OS side of the app; returns shortcut problems.
 fn apply(app: &AppHandle, prefs: &Prefs) -> BTreeMap<ShortcutId, ShortcutError> {
     window::apply_theme(app, prefs);
@@ -88,6 +115,12 @@ fn prefs_set(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    // The OS sign-in item first: if the OS refuses, nothing changes and the
+    // switch keeps showing what's really set, so the user can try again.
+    if old.start_at_login != prefs.start_at_login {
+        system::sync_autostart(&app, prefs.start_at_login)
+            .map_err(|_| "Couldn't change start at sign-in".to_string())?;
+    }
     let mut errors = apply(&app, &prefs);
     // A changed global shortcut that another app holds: keep the old one working.
     let (prefs, reverted) = system::revert_taken(&old, prefs, &errors);
@@ -97,9 +130,15 @@ fn prefs_set(
             errors.insert(id, ShortcutError::Taken);
         }
     }
-    prefs::save(&state.path, &prefs).map_err(|_| "couldn't save".to_string())?;
-    if old.start_at_login != prefs.start_at_login {
-        system::sync_autostart(&app, prefs.start_at_login);
+    if prefs::save(&state.path, &prefs).is_err() {
+        // Not saved: put the running app back as it was (tray, shortcuts,
+        // theme, sign-in item), so it matches what's stored.
+        let restored = apply(&app, &old);
+        if old.start_at_login != prefs.start_at_login {
+            let _ = system::sync_autostart(&app, old.start_at_login);
+        }
+        *state.errors.lock().unwrap_or_else(|e| e.into_inner()) = restored;
+        return Err("couldn't save".into());
     }
     *state.prefs.lock().unwrap_or_else(|e| e.into_inner()) = prefs;
     *state.errors.lock().unwrap_or_else(|e| e.into_inner()) = errors;
@@ -155,15 +194,21 @@ pub fn run() {
         ))
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
-                let state = w.app_handle().state::<PrefsState>();
+                let app = w.app_handle();
+                let state = app.state::<PrefsState>();
                 let keep = state
                     .prefs
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .keep_running;
-                if keep {
+                // Hide to the tray only when there is a tray to come back from.
+                if keep && system::has_tray(app) {
                     api.prevent_close();
                     let _ = w.hide();
+                } else if vault::close_would_lose_key(app) {
+                    // Closing quits: not while the only copy of a new key is in memory.
+                    api.prevent_close();
+                    let _ = app.emit("kit-required", ());
                 }
             }
         })
@@ -172,33 +217,86 @@ pub fn run() {
             prefs_get,
             prefs_set,
             ui_ready,
-            theme_export
+            theme_export,
+            vault::vault_state,
+            vault::vault_create,
+            vault::vault_unlock,
+            vault::vault_lock,
+            vault::vault_touch,
+            vault::kit_saved,
+            vault::kit_key,
+            vault::password_strength,
+            vault::workspace,
+            vault::rename_vault,
+            vault::vault_info,
+            vault::show_vault_file,
+            vault::create_project,
+            vault::rename_project,
+            vault::delete_project,
+            vault::secrets,
+            vault::secret_detail,
+            vault::reveal,
+            vault::copy_secret,
+            vault::copy_secret_key,
+            vault::preview_env,
+            vault::add_secrets,
+            vault::add_env,
+            vault::set_secret,
+            vault::delete_secret,
+            vault::restore_version,
+            vault::search_index,
+            vault::settings,
+            vault::update_setting,
+            vault::save_emergency_kit,
+            vault::export_backup
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let path = prefs_path(&handle)?;
             let (prefs, first_run) = prefs::load_or_init(&path);
-            app.manage(StartState {
-                // Started at sign-in: stay in the tray (only if there is one).
-                hidden: prefs.keep_running && std::env::args().any(|a| a == "--hidden"),
-                shown: AtomicBool::new(false),
-            });
             app.manage(system::GlobalMap::default());
             if system::should_enable_autostart(first_run, cfg!(debug_assertions))
                 && prefs.start_at_login
+                && let Err(e) = system::sync_autostart(&handle, true)
             {
-                system::sync_autostart(&handle, true);
+                eprintln!("Drakos start at sign-in: {e}");
             }
-            window::prepare(&handle, &prefs);
             let errors = apply(&handle, &prefs);
+            app.manage(StartState {
+                // Started at sign-in: stay in the tray, but only if the tray
+                // came up; otherwise there'd be no way back to the window.
+                hidden: prefs.keep_running
+                    && system::has_tray(&handle)
+                    && std::env::args().any(|a| a == "--hidden"),
+                shown: AtomicBool::new(false),
+            });
+            window::prepare(&handle, &prefs);
             app.manage(PrefsState {
                 path,
                 prefs: Mutex::new(prefs),
                 errors: Mutex::new(errors),
             });
+            let session = Arc::new(Mutex::new(vault::VaultSession::new(
+                &data_dir(&handle)?,
+                Arc::new(keychain()),
+                test_kdf(),
+            )));
+            app.manage(vault::SessionState(Arc::clone(&session)));
+            app.manage(vault::ClipState(
+                drakos_platform::clipboard::Clipboard::new(),
+            ));
+            vault::start_ticker(handle.clone());
+            // Lock as the machine suspends, where the OS says so (the ticker's
+            // clock check covers the rest).
+            let on_sleep = handle.clone();
+            drakos_platform::sleep::on_suspend(move || {
+                let app = on_sleep.clone();
+                // Off the system's notification thread: the session may be busy.
+                std::thread::spawn(move || vault::on_suspend(&app));
+            });
             let endpoint = Endpoint::for_current_user()?;
             tauri::async_runtime::spawn(async move {
-                match serve(endpoint, Arc::new(ipc_handler::AppIpc)).await {
+                match serve(endpoint, Arc::new(ipc_handler::AppIpc { session })).await {
                     Ok(()) => {}
                     Err(ServeError::Insecure) => {
                         eprintln!("Drakos can't start: its folder has unsafe permissions.");
@@ -217,6 +315,10 @@ pub fn run() {
 /// macOS: clicking the Dock icon (or relaunching) while the window is hidden
 /// in the menu bar sends Reopen to the running app rather than a second launch.
 fn on_run_event(app: &AppHandle, event: tauri::RunEvent) {
+    // A copied secret must not outlive the app on the clipboard.
+    if let tauri::RunEvent::Exit = event {
+        app.state::<vault::ClipState>().0.clear_now_if_ours();
+    }
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen { .. } = event {
         window::summon(app);

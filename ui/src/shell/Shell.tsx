@@ -169,11 +169,13 @@ interface NavItemProps {
   sub?: boolean;
   /** undefined: no chevron column; null: empty column; otherwise the expand toggle. */
   chev?: { open: boolean; onToggle(): void } | null;
+  /** A row menu button, shown on hover or focus in place of the count. */
+  actions?: ReactNode;
 }
 
-export function NavItem({ label, href, active, count, icon, sub, chev }: NavItemProps) {
+export function NavItem({ label, href, active, count, icon, sub, chev, actions }: NavItemProps) {
   return (
-    <div className={`ni${active ? " on" : ""}${sub ? " sub" : ""}`}>
+    <div className={`ni${active ? " on" : ""}${sub ? " sub" : ""}${actions ? " hasact" : ""}`}>
       {chev !== undefined &&
         (chev ? (
           <button type="button" className="chev" aria-label={`${chev.open ? "Collapse" : "Expand"} ${label}`} title={`${chev.open ? "Collapse" : "Expand"} ${label}`} aria-expanded={chev.open} onClick={chev.onToggle}>
@@ -189,6 +191,7 @@ export function NavItem({ label, href, active, count, icon, sub, chev }: NavItem
         </span>
         {count !== undefined && <span className="n">{count}</span>}
       </a>
+      {actions && <span className="niact">{actions}</span>}
     </div>
   );
 }

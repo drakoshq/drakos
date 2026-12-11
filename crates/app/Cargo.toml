@@ -24,11 +24,14 @@ drakos-core.workspace = true
 drakos-platform = { path = "../platform" }
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tauri = { version = "2.13.0", features = ["isolation", "tray-icon"] }
 tauri-plugin-autostart = "=2.7.0"
 tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-global-shortcut = "=2.4.1"
 tauri-plugin-single-instance = "2.5.5"
+zeroize = "=1.9.2"
+zxcvbn = { version = "=3.1.2", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

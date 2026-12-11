@@ -13,7 +13,8 @@
 .count{min-width:18px;height:18px;border-radius:9px;background:var(--text);color:var(--ontext);font-size:11px;font-weight:600;display:grid;place-items:center;padding:0 5px}
 /* layout */
 .body{flex:1;display:flex;min-height:0}
-.side{width:232px;flex:none;border-right:1px solid var(--line);background:var(--side);padding:12px 8px;display:flex;flex-direction:column;gap:1px}
+.side{width:232px;flex:none;border-right:1px solid var(--line);background:var(--side);padding:12px 8px;display:flex;flex-direction:column;gap:1px;overflow-y:auto}
+.side>*{flex-shrink:0}
 .sh{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0 8px;color:var(--dim);margin-top:6px}
 .ni{height:32px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:6px;color:var(--muted);font-size:14px}
 .ni.on{background:var(--sel);color:var(--text)}.ni .n{margin-left:auto;font-size:13px;color:var(--dim)}
@@ -72,9 +73,10 @@ main{flex:1;min-width:0;padding:24px 28px;position:relative}
 .hist .ic{margin-top:2px;color:var(--muted)}
 /* overlays */
 .scrim{position:absolute;inset:0;background:var(--scrim)}
-.dialog{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:580px;background:var(--raised);border:1px solid var(--line2);border-radius:14px;box-shadow:0 30px 80px var(--scrim)}
-.dh{display:flex;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line)}
-.db{padding:20px}.df{display:flex;justify-content:flex-end;gap:8px;padding:14px 20px;border-top:1px solid var(--line)}
+.dialog{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:580px;max-height:calc(100vh - 48px);display:flex;flex-direction:column;background:var(--raised);border:1px solid var(--line2);border-radius:14px;box-shadow:0 30px 80px var(--scrim)}
+.dh{display:flex;flex:none;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line)}
+/* Long content scrolls inside the body; the title and the buttons stay in view. */
+.db{padding:20px;flex:1 1 auto;min-height:0;overflow-y:auto}.df{display:flex;flex:none;justify-content:flex-end;gap:8px;padding:14px 20px;border-top:1px solid var(--line)}
 .toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);height:36px;padding:0 14px;border-radius:10px;background:var(--text);color:var(--ontext);display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;box-shadow:0 10px 30px var(--shadow)}
 .toast .x{color:var(--g800)}
 /* misc */
@@ -160,3 +162,12 @@ main{overflow-y:auto}
 .keys{display:inline-flex;align-items:center;min-height:20px;padding:0 4px;border-radius:6px}.keys:hover{background:var(--hover)}
 .input.recording{height:28px;width:150px;font-size:13px;border-color:var(--acc);box-shadow:0 0 0 1px var(--acc),0 0 0 4px var(--ring);color:var(--dim);caret-color:transparent}
 .input.recording::placeholder{color:var(--dim)}
+/* Row actions that appear on hover or focus (sidebar projects, history rows). */
+.ni{position:relative}
+.ni .niact{position:absolute;right:4px;top:50%;transform:translateY(-50%);opacity:0}
+.ni:hover .niact,.ni:focus-within .niact,.ni .niact:has([aria-expanded=true]){opacity:1}
+.ni:has(.niact [aria-expanded=true]){z-index:5}
+.ni.hasact:hover .n,.ni.hasact:focus-within .n{visibility:hidden}
+.hist{position:relative}
+.hist .hact{position:absolute;right:0;top:6px;opacity:0;background:var(--side)}
+.hist:hover .hact,.hist:focus-within .hact{opacity:1}

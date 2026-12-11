@@ -82,7 +82,9 @@ const CLIPBOARD: [number, string][] = [
 const label = (opts: [number, string][], v: number) => opts.find(([n]) => n === v)?.[1] ?? `${v}`;
 const value = (opts: [number, string][], l: string) => opts.find(([, s]) => s === l)?.[0] ?? opts[0]![0];
 
+// Windows Hello / Touch ID rows return with release prep, when they work.
 function Security() {
+  const backend = useBackend();
   const { settings: s, set } = useSettings();
   const toast = useToast();
   const l = labels(useAppInfo().platform);
@@ -96,15 +98,19 @@ function Security() {
         <Button onClick={() => toast("Not in this build")}>Change</Button>
       </SetRow>
       <SetRow title="Emergency Kit" sub="Needed to open the vault on a new device">
-        <Button icon="download" onClick={() => toast("Saved Emergency Kit")}>
+        <Button
+          icon="download"
+          onClick={async () => {
+            try {
+              if ((await backend.saveEmergencyKit()) === "saved") toast("Saved Emergency Kit");
+            } catch (e) {
+              toast(e instanceof Error ? e.message : "Couldn't save");
+            }
+          }}
+        >
           Download
         </Button>
       </SetRow>
-      {l.biometric && (
-        <SetRow title={l.biometric} sub="Unlock with face or fingerprint">
-          <Toggle label={l.biometric} checked={s.biometricUnlock} onChange={(v) => set("biometricUnlock", v)} />
-        </SetRow>
-      )}
       <SetRow title="Auto-lock" sub="After inactivity">
         <Select
           label="Auto-lock"
@@ -128,11 +134,6 @@ function Security() {
           onChange={(t) => set("clipboardClearSeconds", value(CLIPBOARD, t))}
         />
       </SetRow>
-      {l.biometric && (
-        <SetRow title="Reveal values" sub={`Ask for ${l.biometric} first`}>
-          <Toggle label="Reveal values" checked={s.biometricBeforeReveal} onChange={(v) => set("biometricBeforeReveal", v)} />
-        </SetRow>
-      )}
     </>
   );
 }
@@ -151,15 +152,26 @@ function Agents() {
     <>
       <h1 className="h24">Agents</h1>
       <div className="row gap8 l13 dim" style={{ marginTop: 4 }}>
-        <span className="dot" />
-        MCP ready
+        {view.mcpReady ? (
+          <>
+            <span className="dot" />
+            MCP ready
+          </>
+        ) : (
+          "MCP not available yet"
+        )}
         <Button
           small
           icon="copy"
           style={{ marginLeft: 4 }}
           onClick={async () => {
-            await backend.copySetupCommand();
-            toast("Copied setup command");
+            try {
+              // The backend gives the command; it's on the clipboard before we say so.
+              await navigator.clipboard.writeText(await backend.copySetupCommand());
+              toast("Copied setup command");
+            } catch {
+              toast("Couldn't copy");
+            }
           }}
         >
           Copy setup command

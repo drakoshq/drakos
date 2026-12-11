@@ -14,6 +14,9 @@ interface MenuProps {
   style?: CSSProperties;
 }
 
+/** Plain actions and single-choice options alike. */
+const ITEMS = "[role=menuitem], [role=menuitemradio]";
+
 /** A dropdown placed under its (position: relative) parent. ↑/↓ move, Enter picks, Esc closes. */
 export function Menu({ items, onClose, label, style }: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -22,7 +25,7 @@ export function Menu({ items, onClose, label, style }: MenuProps) {
   useLayer(onClose, true);
 
   useEffect(() => {
-    const first = ref.current?.querySelector<HTMLElement>("[role=menuitem]");
+    const first = ref.current?.querySelector<HTMLElement>(ITEMS);
     first?.focus();
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) close.current();
@@ -38,7 +41,7 @@ export function Menu({ items, onClose, label, style }: MenuProps) {
   function onKey(e: React.KeyboardEvent) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const all = [...(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+    const all = [...(ref.current?.querySelectorAll<HTMLElement>(ITEMS) ?? [])];
     const i = all.indexOf(document.activeElement as HTMLElement);
     const next = all[(i + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length];
     next?.focus();
@@ -54,11 +57,14 @@ export function Menu({ items, onClose, label, style }: MenuProps) {
               {item.header}
             </div>
           );
+        // An option with a checked state (a Select's choices) says whether it's the one chosen.
+        const choice = item.checked !== undefined;
         return (
           <button
             key={i}
             type="button"
-            role="menuitem"
+            role={choice ? "menuitemradio" : "menuitem"}
+            aria-checked={choice ? item.checked : undefined}
             className="mi"
             onClick={() => {
               item.onSelect();

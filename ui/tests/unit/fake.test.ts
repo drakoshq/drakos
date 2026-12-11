@@ -73,3 +73,45 @@ test("decideTask updates status", async () => {
   await f.decideTask("t-stripe", "approve", false);
   expect((await f.task("t-stripe")).status).toBe("done");
 });
+
+test("previewEnv replaces only where the secret has a value in that environment", async () => {
+  const f = fake();
+  const own = (await f.secrets(["acme", "api"], "Staging")).own;
+  const gap = own.find((s) => !s.set.Staging && s.set.Production)!;
+  expect(gap).toBeTruthy();
+  const status = async (env: "Staging" | "Production") => (await f.previewEnv(`${gap.name}=x`, ["acme", "api"], env)).entries[0]?.status;
+  expect(await status("Production")).toBe("replaces");
+  expect(await status("Staging")).toBe("new");
+});
+
+test("history moves with a renamed project and goes with a deleted secret", async () => {
+  const f = fake();
+  await f.setSecret(["acme", "api"], "RESEND_API_KEY", "Production", "v2");
+  const before = (await f.secretDetail(["acme", "api"], "RESEND_API_KEY")).history.length;
+  await f.renameProject(["acme"], "acme2");
+  expect((await f.secretDetail(["acme2", "api"], "RESEND_API_KEY")).history.length).toBe(before);
+  await f.deleteSecret(["acme2", "api"], "RESEND_API_KEY");
+  await f.addSecrets(["acme2", "api"], "Production", [{ name: "RESEND_API_KEY", value: "new" }]);
+  expect((await f.secretDetail(["acme2", "api"], "RESEND_API_KEY")).history).toHaveLength(1);
+});
+
+test("a pasted replacement is recorded in history", async () => {
+  const f = fake();
+  const before = (await f.secretDetail(["acme", "api"], "DATABASE_URL")).history.length;
+  await f.addEnv(["acme", "api"], "Production", "DATABASE_URL=postgres://new");
+  const h = (await f.secretDetail(["acme", "api"], "DATABASE_URL")).history;
+  expect(h).toHaveLength(before + 1);
+  expect(h[0]).toMatchObject({ kind: "rotated", envs: ["Production"] });
+});
+
+test("the Emergency Kit can't be confirmed until it's saved or the key copied", async () => {
+  const f = fake(true);
+  await f.createVault(FAKE_PASSWORD);
+  expect(await f.kitPending()).toBe(true);
+  expect(await f.kitKey()).toMatch(/^A3-/);
+  await expect(f.kitSaved()).rejects.toThrow("Save the Emergency Kit or copy the Secret Key first");
+  await f.copySecretKey();
+  await f.kitSaved();
+  expect(await f.kitPending()).toBe(false);
+  expect(await f.kitKey()).toBeNull();
+});

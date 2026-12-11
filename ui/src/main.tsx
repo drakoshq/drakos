@@ -5,15 +5,24 @@ import "./styles/components.css";
 import { App } from "./App";
 import { FakeBackend } from "./backend/fake";
 import { FAKE_NOW } from "./backend/fixtures";
+import { TauriBackend } from "./backend/tauri";
+import type { Backend } from "./backend/types";
 import { BackendProvider } from "./backend/context";
 import { inTauri, loadAppInfo } from "./lib/appInfo";
 import { AppearanceProvider } from "./prefs/AppearanceProvider";
 import { MemoryPrefs, TauriPrefs, type PrefsStore } from "./prefs/store";
 
 const params = new URLSearchParams(location.search);
-// Step 0: the desktop app always starts with no vault; the browser build can ask for it.
-const fresh = inTauri() || params.has("fresh");
-const backend = new FakeBackend({ fresh, now: new Date(FAKE_NOW) });
+// The desktop app runs on the real vault. The browser build (and the screen
+// tests) use the fake, shaped by URL flags.
+const backend: Backend = inTauri()
+  ? new TauriBackend()
+  : new FakeBackend({
+      fresh: params.has("fresh"),
+      needsSecretKey: params.has("needsSecretKey"),
+      empty: params.has("empty"),
+      now: new Date(FAKE_NOW),
+    });
 
 let prefs: PrefsStore;
 if (inTauri()) {

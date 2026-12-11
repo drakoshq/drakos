@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useToast } from "../../app/toast";
 import { useBackend } from "../../backend/context";
@@ -16,11 +16,6 @@ const flatten = (nodes: ProjectNode[], parent: string[] = []): string[][] =>
   nodes.flatMap((n) => [[...parent, n.name], ...flatten(n.children, [...parent, n.name])]);
 
 /** The value after `=` on a given 1-based line, for building the entries to add. */
-function valueOnLine(text: string, line: number): string {
-  const raw = (text.split(/\r?\n/)[line - 1] ?? "").trim().replace(/^export\s+/, "");
-  return raw.slice(raw.indexOf("=") + 1).trim();
-}
-
 interface Props {
   project: string[];
   initialEnv: EnvName;
@@ -42,12 +37,18 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
   const [text, setText] = useState("");
   const [editing, setEditing] = useState(true);
   const [preview, setPreview] = useState<EnvPreview>({ entries: [], errors: [] });
+  // One save at a time: a double click must not add the same value twice.
+  const [saving, setSaving] = useState(false);
+  const saving_ = useRef(false);
 
   useEffect(() => {
     let live = true;
-    backend.previewEnv(text, project, env).then((p) => {
-      if (live) setPreview(p);
-    });
+    backend.previewEnv(text, project, env).then(
+      (p) => {
+        if (live) setPreview(p);
+      },
+      () => {},
+    );
     return () => {
       live = false;
     };
@@ -59,12 +60,37 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
   const submitLabel = mode === "one" || count === 1 ? "Add secret" : count === 0 ? "Add secrets" : `Add ${count} secrets`;
 
   async function submit() {
-    if (blocked) return;
-    const entries = mode === "one" ? [{ name, value }] : preview.entries.map((e) => ({ name: e.name, value: valueOnLine(text, e.line) }));
-    await backend.addSecrets(project, env, entries);
+    if (blocked || saving_.current) return;
+    saving_.current = true;
+    setSaving(true);
+    let added: number;
+    try {
+      if (mode === "paste") {
+        // The app parses .env (quotes, comments): one parser for preview and save.
+        added = await backend.addEnv(project, env, text);
+      } else if (initialName && name === initialName) {
+        // Set value on an existing secret: a new version, the old one kept.
+        await backend.setSecret(project, name, env, value).catch(async (e: Error) => {
+          if (e.message !== "Not found") throw e;
+          // Inherited: defining it here hides the parent's.
+          await backend.addSecrets(project, env, [{ name, value }]);
+        });
+        added = 1;
+      } else {
+        await backend.addSecrets(project, env, [{ name, value }]);
+        added = 1;
+      }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't save");
+      return;
+    } finally {
+      // Cleared on failure too, so the user can try again.
+      saving_.current = false;
+      setSaving(false);
+    }
     invalidate();
     onClose();
-    toast(entries.length === 1 ? "Added 1 secret" : `Added ${entries.length} secrets`);
+    toast(added === 1 ? "Added 1 secret" : `Added ${added} secrets`);
   }
 
   const projectOptions = ws ? flatten(ws.projects).map((p) => p.join(" / ")) : [project.join(" / ")];
@@ -76,7 +102,7 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={blocked} onClick={submit}>
+          <Button variant="primary" disabled={blocked || saving} onClick={submit}>
             {submitLabel}
           </Button>
         </>

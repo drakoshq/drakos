@@ -82,7 +82,7 @@ test("contrast and text size", async ({ page }) => {
   await expect(page.getByText("150%")).toBeVisible();
   expect(await cssVar(page, "--g400")).toBe(themeVars(BUILTIN_THEMES[0]!, "dark", 150).g400);
   await page.getByRole("button", { name: "Default", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Large" }).click();
+  await page.getByRole("menuitemradio", { name: "Large" }).click();
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).zoom)).toBe("1.12");
 });
 
@@ -109,7 +109,7 @@ for (const size of ["Small", "Large"] as const) {
   test(`text size ${size} keeps the app inside the window`, async ({ page }) => {
     await openAppearance(page, "?scheme=dark");
     await page.getByRole("button", { name: "Default", exact: true }).click();
-    await page.getByRole("menuitem", { name: size }).click();
+    await page.getByRole("menuitemradio", { name: size }).click();
     const lock = await page.getByRole("button", { name: /^Lock now/ }).boundingBox();
     expect(lock!.x + lock!.width).toBeLessThanOrEqual(1440);
     const fill = await page.evaluate(() => {

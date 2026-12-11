@@ -56,7 +56,11 @@ test("03 emergency kit gate", async ({ page }, info) => {
   const open = page.getByRole("button", { name: "Open vault" });
   await expect(open).toBeDisabled();
   await page.getByRole("checkbox", { name: "I've saved it somewhere safe" }).click();
+  // Ticking the box isn't a copy: the Kit has to be saved or the key copied.
+  await expect(open).toBeDisabled();
+  await page.getByRole("button", { name: "Copy Secret Key" }).click();
   await expect(open).toBeEnabled();
+  await expect(page.getByText("Copied Secret Key")).toBeHidden({ timeout: 10_000 });
   await page.getByRole("checkbox", { name: "I've saved it somewhere safe" }).focus();
   await page.mouse.move(0, 0);
   await shot(page, "03-emergency-kit", info);
@@ -85,13 +89,13 @@ test("lock returns to unlock", async ({ page }) => {
   await expect(page).toHaveURL(/#\/unlock$/);
 });
 
-test("platform labels", async ({ page }) => {
-  await page.goto("/#/unlock");
-  await expect(page.getByRole("button", { name: "Use Windows Hello" })).toBeVisible();
-  await page.goto("/?platform=macos#/unlock");
-  await expect(page.getByRole("button", { name: "Use Touch ID" })).toBeVisible();
-  await page.goto("/?platform=linux#/unlock");
-  await expect(page.getByRole("button", { name: /Use (Touch ID|Windows Hello)/ })).toHaveCount(0);
+// Biometric unlock arrives with release prep: no button on any system until then.
+test("no biometric unlock button yet", async ({ page }) => {
+  for (const platform of ["windows", "macos", "linux"]) {
+    await page.goto(`/?platform=${platform}#/unlock`);
+    await expect(page.getByLabel("Master password")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Use (Touch ID|Windows Hello)/ })).toHaveCount(0);
+  }
 });
 
 test("mac top bar leaves room for the window buttons", async ({ page }) => {

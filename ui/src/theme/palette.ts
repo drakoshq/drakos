@@ -29,9 +29,10 @@ const BASE: Record<Scheme, Record<Grey, string>> = {
     bg100: "#0a0a0a", bg200: "#000000", g100: "#1a1a1a", g200: "#1f1f1f", g300: "#292929", g400: "#2e2e2e",
     g500: "#454545", g600: "#878787", g700: "#8f8f8f", g800: "#7d7d7d", g900: "#a1a1a1", g1000: "#ededed",
   },
+  // g800 (--dim, small labels) is darker than Geist's #7d7d7d: 4.5:1 on white and #fafafa.
   light: {
     bg100: "#ffffff", bg200: "#fafafa", g100: "#f2f2f2", g200: "#ebebeb", g300: "#e6e6e6", g400: "#e0e0e0",
-    g500: "#c9c9c9", g600: "#a8a8a8", g700: "#8f8f8f", g800: "#7d7d7d", g900: "#666666", g1000: "#171717",
+    g500: "#c9c9c9", g600: "#a8a8a8", g700: "#8f8f8f", g800: "#707070", g900: "#666666", g1000: "#171717",
   },
 };
 

@@ -1,13 +1,26 @@
 import { expect, test } from "@playwright/test";
 import { unlock } from "./support/unlock";
 
-const READY = ["#/secrets/acme/api", "#/secrets/ledger", "#/secrets/portfolio", "#/logins", "#/activity", "#/task/t-stripe", "#/settings/security", "#/settings/agents"];
+// Each route and the last breadcrumb its screen shows once it has rendered.
+const SCREENS: Record<string, string> = {
+  "#/secrets/acme/api": "api",
+  "#/secrets/ledger": "ledger",
+  "#/secrets/portfolio": "portfolio",
+  "#/logins": "Logins",
+  "#/activity": "Activity",
+  "#/task/t-stripe": "Stripe test key",
+  "#/settings/security": "Security",
+  "#/settings/agents": "Agents",
+};
+const READY = Object.keys(SCREENS);
 // Routes whose screens arrive in later tasks; their fixme is removed when they land.
 const LATER: string[] = [];
 
+/** Go to `hash` and wait for that screen, not the previous one, to render. */
 async function go(page: import("@playwright/test").Page, hash: string) {
   await page.evaluate((h) => (location.hash = h), hash);
   await expect(page).toHaveURL(new RegExp(hash.replace(/\//g, "\\/") + "$"));
+  if (SCREENS[hash]) await expect(page.locator(".crumbs b")).toHaveText(SCREENS[hash]);
 }
 
 for (const hash of [...READY, ...LATER]) {
@@ -16,23 +29,25 @@ for (const hash of [...READY, ...LATER]) {
     await page.setViewportSize({ width: 1024, height: 640 });
     await unlock(page);
     await go(page, hash);
-    await page.waitForTimeout(100);
-    const fits = await page.evaluate(() => [...document.querySelectorAll("main, .app, .body")].every((el) => el.scrollWidth <= el.clientWidth + 1));
-    expect(fits).toBe(true);
+    await expect
+      .poll(() => page.evaluate(() => [...document.querySelectorAll("main, .app, .body")].every((el) => el.scrollWidth <= el.clientWidth + 1)))
+      .toBe(true);
   });
 
   test(`every icon-only button has a tooltip ${hash}`, async ({ page }) => {
     test.fixme(LATER.includes(hash), "screen not built yet");
     await unlock(page);
     await go(page, hash);
-    await page.waitForTimeout(100);
-    const bad = await page.evaluate(() =>
-      [...document.querySelectorAll("button")]
-        .filter((b) => !b.textContent?.trim())
-        .filter((b) => !b.getAttribute("aria-label") || !b.getAttribute("title"))
-        .map((b) => b.outerHTML.slice(0, 80)),
-    );
-    expect(bad).toEqual([]);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...document.querySelectorAll("button")]
+            .filter((b) => !b.textContent?.trim())
+            .filter((b) => !b.getAttribute("aria-label") || !b.getAttribute("title"))
+            .map((b) => b.outerHTML.slice(0, 80)),
+        ),
+      )
+      .toEqual([]);
   });
 }
 

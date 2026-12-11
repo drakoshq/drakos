@@ -81,7 +81,7 @@ test("always allow adds a rule", async ({ page }) => {
 test("agent filter", async ({ page }) => {
   await page.goto("/#/activity");
   await page.getByRole("button", { name: "All agents" }).click();
-  await page.getByRole("menuitem", { name: "Codex" }).click();
+  await page.getByRole("menuitemradio", { name: "Codex" }).click();
   await expect(page.getByRole("row", { name: /Rotate Cloudflare token/ })).toBeVisible();
   await expect(page.getByRole("row", { name: /Stripe test key/ })).toHaveCount(0);
 });

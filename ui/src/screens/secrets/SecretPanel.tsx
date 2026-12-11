@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useData } from "../../app/AppContext";
+import { useApp, useData } from "../../app/AppContext";
 import { useLayer } from "../../app/layers";
 import { useToast } from "../../app/toast";
 import { useBackend } from "../../backend/context";
@@ -7,7 +7,9 @@ import { ENVS, type Actor, type EnvName, type HistoryEntry } from "../../backend
 import { Button, IconButton } from "../../components/Button";
 import { actorIcon } from "../../components/Controls";
 import { Icon } from "../../components/Icon";
+import { Menu } from "../../components/Menu";
 import { formatAge, formatDay } from "../../lib/time";
+import { ConfirmDialog } from "./ProjectDialog";
 
 const REVEAL_MS = 20_000;
 const DAY_MS = 86_400_000;
@@ -15,9 +17,12 @@ const DAY_MS = 86_400_000;
 const VERB: Record<HistoryEntry["kind"], string> = { rotated: "Rotated", edited: "Edited", captured: "Captured", added: "Added" };
 const byName = (a: Actor) => (a === "You" ? "you" : a === "Extension" ? "extension" : a);
 
-export function SecretPanel({ project, name, onClose, onSet }: { project: string[]; name: string; onClose(): void; onSet(env: EnvName): void }) {
+export function SecretPanel({ project, name, env, onClose, onSet }: { project: string[]; name: string; env: EnvName; onClose(): void; onSet(env: EnvName): void }) {
   const backend = useBackend();
   const toast = useToast();
+  const { invalidate } = useApp();
+  const [more, setMore] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const detail = useData(() => backend.secretDetail(project, name), [project.join("/"), name]);
   const [revealed, setRevealed] = useState<{ env: EnvName; value: string } | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -35,7 +40,31 @@ export function SecretPanel({ project, name, onClose, onSet }: { project: string
     };
   }, [revealed]);
 
-  useEffect(() => setRevealed(null), [name]);
+  // A reveal answers for the secret it was asked about: one that comes back
+  // after the selection changed is dropped, not shown on the new secret.
+  const identity = `${project.join("/")}:${name}`;
+  const current = useRef(identity);
+  current.current = identity;
+  useEffect(() => setRevealed(null), [identity]);
+
+  async function reveal(env: EnvName) {
+    const askedFor = identity;
+    try {
+      const value = await backend.reveal(project, name, env);
+      if (current.current === askedFor) setRevealed({ env, value });
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't reveal");
+    }
+  }
+
+  async function copy(env: EnvName) {
+    try {
+      const { clearsInSeconds } = await backend.copySecret(project, name, env);
+      toast(`Copied ${name}`, `· clears in ${clearsInSeconds}s`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't copy");
+    }
+  }
 
   const now = new Date();
   const when = (iso: string) => (now.getTime() - new Date(iso).getTime() < DAY_MS ? formatAge(iso, now, "short") : formatDay(iso));
@@ -47,7 +76,20 @@ export function SecretPanel({ project, name, onClose, onSet }: { project: string
           <h2 className="h16 grow ellipsis" title={name}>
             {name}
           </h2>
-          <IconButton small icon="more" label="More" onClick={() => toast("Not in this build")} />
+          <span style={{ position: "relative" }}>
+            <IconButton small icon="more" label="More" aria-expanded={more} onClick={() => setMore(!more)} />
+            {more && (
+              <Menu
+                label={`${name} actions`}
+                style={{ width: 180, top: 28, right: 0 }}
+                onClose={() => setMore(false)}
+                items={[
+                  { label: "Set value", icon: "pen", onSelect: () => onSet(env) },
+                  { label: "Delete secret", icon: "trash", onSelect: () => setDeleting(true) },
+                ]}
+              />
+            )}
+          </span>
           <IconButton small icon="x" label="Close" onClick={onClose} />
         </div>
         <div className="l13 dim" style={{ marginTop: 2 }}>
@@ -69,17 +111,9 @@ export function SecretPanel({ project, name, onClose, onSet }: { project: string
                       {revealed?.env === env ? (
                         <IconButton small icon="eyeoff" label={`Hide ${env}`} onClick={() => setRevealed(null)} />
                       ) : (
-                        <IconButton small icon="eye" label={`Reveal ${env}`} onClick={async () => setRevealed({ env, value: await backend.reveal(project, name, env) })} />
+                        <IconButton small icon="eye" label={`Reveal ${env}`} onClick={() => void reveal(env)} />
                       )}
-                      <IconButton
-                        small
-                        icon="copy"
-                        label={`Copy ${env}`}
-                        onClick={async () => {
-                          const { clearsInSeconds } = await backend.copySecret(project, name, env);
-                          toast(`Copied ${name}`, `· clears in ${clearsInSeconds}s`);
-                        }}
-                      />
+                      <IconButton small icon="copy" label={`Copy ${env}`} onClick={() => void copy(env)} />
                     </span>
                   </>
                 ) : (
@@ -95,21 +129,71 @@ export function SecretPanel({ project, name, onClose, onSet }: { project: string
           </div>
           <div className="ps" style={{ borderBottom: "none" }}>
             <span className="lab">History</span>
-            {detail.history.map((h, i) => (
-              <div className="hist" key={i}>
-                <Icon name={actorIcon(h.by)} size={14} />
-                <div>
-                  {VERB[h.kind]} by {byName(h.by)}
-                  <div className="l13 dim">
-                    {h.envs.join(", ")}
-                    {h.site && ` · ${h.site}`}
+            {detail.history.map((h, i) => {
+              const old = (h.versions ?? []).filter((v) => !v.current);
+              return (
+                <div className="hist" key={i}>
+                  <Icon name={actorIcon(h.by)} size={14} />
+                  <div>
+                    {VERB[h.kind]} by {byName(h.by)}
+                    <div className="l13 dim">
+                      {h.envs.join(", ")}
+                      {h.site && ` · ${h.site}`}
+                    </div>
                   </div>
+                  <span className="l13 dim">{when(h.at)}</span>
+                  {old.length > 0 && (
+                    <span className="hact">
+                      <Button
+                        small
+                        icon="reset"
+                        onClick={async () => {
+                          let done = 0;
+                          try {
+                            for (const v of old) {
+                              await backend.restoreVersion(project, name, v.env, v.index);
+                              done += 1;
+                            }
+                            toast("Restored", `· ${old.map((v) => v.env).join(", ")}`);
+                          } catch (e) {
+                            toast(e instanceof Error ? e.message : "Couldn't restore");
+                          } finally {
+                            // A shown value is the old version now; and any restore
+                            // that did land must show, even if a later one failed.
+                            setRevealed(null);
+                            if (done > 0) invalidate();
+                          }
+                        }}
+                      >
+                        Restore
+                      </Button>
+                    </span>
+                  )}
                 </div>
-                <span className="l13 dim">{when(h.at)}</span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </>
+      )}
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete ${name}?`}
+          body="Every environment and its history go too."
+          action="Delete"
+          onClose={() => setDeleting(false)}
+          onConfirm={async () => {
+            setDeleting(false);
+            try {
+              await backend.deleteSecret(project, name);
+            } catch (e) {
+              toast(e instanceof Error ? e.message : "Couldn't delete");
+              return;
+            }
+            onClose();
+            invalidate();
+            toast(`Deleted ${name}`);
+          }}
+        />
       )}
     </aside>
   );

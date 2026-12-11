@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useToast } from "../../app/toast";
 import { useBackend } from "../../backend/context";
+import { Button } from "../../components/Button";
 import { Toggle } from "../../components/Toggle";
 import { usePrefs } from "../../prefs/AppearanceProvider";
 import { SetRow } from "./SetRow";
@@ -12,10 +13,20 @@ export function General() {
   const toast = useToast();
   const { prefs, update } = usePrefs();
   const ws = useData(() => backend.workspace(), []);
+  const file = useData(() => backend.vaultInfo(), []);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The field follows the stored name only while the user hasn't typed past
+  // what was last loaded or submitted: a reload after a rename keeps a newer draft.
+  const draft = useRef(name);
+  draft.current = name;
+  const shown = useRef<string | null>(null);
   useEffect(() => {
-    if (ws) setName(ws.vaultName);
+    if (!ws) return;
+    if (shown.current === null || draft.current === shown.current) {
+      setName(ws.vaultName);
+      shown.current = ws.vaultName;
+    }
   }, [ws]);
 
   const rename = async () => {
@@ -23,9 +34,21 @@ export function General() {
     if (!ws || next === ws.vaultName) return setError(null);
     if (!next) return setError("Name needed");
     setError(null);
-    await backend.renameVault(next);
+    shown.current = name;
+    try {
+      await backend.renameVault(next);
+    } catch (e) {
+      return setError(e instanceof Error ? e.message : "Couldn't save");
+    }
     invalidate();
     toast("Renamed");
+  };
+  const backUp = async () => {
+    try {
+      if ((await backend.exportBackup()) === "saved") toast("Backed up");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't back up");
+    }
   };
   const save = (patch: Parameters<typeof update>[0]) => void update(patch).catch(() => toast("Couldn't save"));
 
@@ -50,6 +73,14 @@ export function General() {
           </div>
           {error && <div className="ferr">{error}</div>}
         </div>
+      </SetRow>
+      <SetRow title="Vault file" sub={file?.path ?? " "}>
+        <Button onClick={() => void backend.showVaultFile().catch(() => toast("Couldn't open the folder"))}>Show</Button>
+      </SetRow>
+      <SetRow title="Back up" sub="Save a copy of the encrypted vault">
+        <Button icon="download" onClick={() => void backUp()}>
+          Back up
+        </Button>
       </SetRow>
       <div className="sec-h">
         <span className="l12 dim">Startup</span>
