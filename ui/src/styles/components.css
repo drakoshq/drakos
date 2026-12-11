@@ -36,6 +36,9 @@ main{flex:1;min-width:0;padding:24px 28px;position:relative}
 .input.focus{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc),0 0 0 4px var(--ring)}
 .input{height:36px;border:1px solid var(--line2);border-radius:8px;background:var(--bg100);display:flex;align-items:center;gap:8px;padding:0 10px 0 12px;font-size:14px}
 .input.err{border-color:var(--bad)}.input .v{flex:1}
+/* Windows runs the app on Edge's engine, which adds its own reveal eye to typed
+   password fields. Our field has its own Show/Hide button, so hide Edge's. */
+.input input::-ms-reveal{display:none}
 .flabel{display:block;font-size:13px;font-weight:500;color:var(--muted);margin-bottom:6px}
 .ferr{font-size:13px;color:var(--bad);margin-top:6px}
 .select{height:32px;border:1px solid var(--line2);border-radius:8px;padding:0 8px 0 10px;display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--text)}
