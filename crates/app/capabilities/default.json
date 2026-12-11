@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window may ask for app info, read and save preferences, export a theme, report that it has painted, use the vault through its commands (create, unlock, lock, projects, secrets, settings, Emergency Kit, backup), hear the tray, global shortcuts and lock events, and drag the title bar. Nothing else.",
+  "description": "The main window may ask for app info, read and save preferences, export a theme, report that it has painted, use the vault through its commands (create, unlock, lock, projects, secrets, settings, profile, Emergency Kit, backup), hear the tray, global shortcuts and lock events, and drag the title bar. Nothing else.",
   "windows": [
     "main"
   ],
@@ -18,6 +18,8 @@
     "allow-vault-touch",
     "allow-kit-saved",
     "allow-kit-key",
+    "allow-profile",
+    "allow-set-profile",
     "allow-password-strength",
     "allow-workspace",
     "allow-rename-vault",

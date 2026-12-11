@@ -225,6 +225,8 @@ pub fn run() {
             vault::vault_touch,
             vault::kit_saved,
             vault::kit_key,
+            vault::profile,
+            vault::set_profile,
             vault::password_strength,
             vault::workspace,
             vault::rename_vault,

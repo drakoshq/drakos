@@ -119,6 +119,13 @@ export interface TaskList {
   counts: { all: number; "needs-you": number; running: number; done: number };
 }
 
+/** The vault owner, shown in the sidebar. `picture` is a data URL. */
+export interface Profile {
+  fullName: string;
+  username: string;
+  picture: string | null;
+}
+
 export interface Settings {
   passwordChangedAt: string;
   biometricUnlock: boolean;
@@ -197,6 +204,9 @@ export interface Backend {
   task(id: string): Promise<TaskDetail>;
   decideTask(id: string, decision: "approve" | "deny", alwaysAllow: boolean): Promise<void>;
 
+  profile(): Promise<Profile | null>;
+  /** Saves the whole profile. Rejects with the vault's message when a field is invalid. */
+  setProfile(p: Profile): Promise<void>;
   settings(): Promise<Settings>;
   updateSetting<K extends keyof Settings>(key: K, value: Settings[K]): Promise<void>;
   agents(): Promise<AgentsView>;

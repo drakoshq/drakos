@@ -10,8 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 use drakos_core::crypto::{self, KdfParams, SecretKey};
 use drakos_core::ipc::VaultState;
 use drakos_core::vault::{
-    Actor, Env, EnvPreview, ModelError, ProjectNode, SearchSecret, SecretDetail, SecretsView,
-    Settings, Store, Vault, VaultError,
+    Actor, Env, EnvPreview, ModelError, Profile, ProjectNode, SearchSecret, SecretDetail,
+    SecretsView, Settings, Store, Vault, VaultError,
 };
 use drakos_platform::clipboard::Clipboard;
 use drakos_platform::keychain::KeyStore;
@@ -575,6 +575,66 @@ pub fn workspace(state: State<'_, SessionState>) -> Res<Workspace> {
 #[tauri::command(async)]
 pub fn rename_vault(state: State<'_, SessionState>, name: String) -> Res<()> {
     with(&state, |s| s.rename(&name))
+}
+
+/// The profile as the UI shows it: the picture as a data URL.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileView {
+    full_name: String,
+    username: String,
+    picture: Option<String>,
+}
+
+/// The profile as the UI sends it: the picture as plain base64.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileInput {
+    full_name: String,
+    username: String,
+    picture: Option<String>,
+}
+
+pub fn profile_view(v: &Vault) -> Option<ProfileView> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let p = v.profile()?;
+    let picture = p.picture.as_ref().map(|b| {
+        let kind = match b.first() {
+            Some(0x89) => "png",
+            Some(0xFF) => "jpeg",
+            _ => "webp",
+        };
+        format!("data:image/{kind};base64,{}", STANDARD.encode(b))
+    });
+    Some(ProfileView {
+        full_name: p.full_name.clone(),
+        username: p.username.clone(),
+        picture,
+    })
+}
+
+pub fn apply_profile(v: &mut Vault, input: ProfileInput) -> Result<(), SessionError> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let picture = input
+        .picture
+        .map(|b| STANDARD.decode(b))
+        .transpose()
+        .map_err(|_| SessionError::Model(ModelError::BadPicture))?;
+    Ok(v.set_profile(Profile {
+        full_name: input.full_name,
+        username: input.username,
+        picture,
+    })?)
+}
+
+#[tauri::command(async)]
+pub fn profile(state: State<'_, SessionState>) -> Res<Option<ProfileView>> {
+    with(&state, |s| Ok(profile_view(s.vault()?)))
+}
+
+#[tauri::command(async)]
+pub fn set_profile(state: State<'_, SessionState>, profile: ProfileInput) -> Res<()> {
+    with(&state, |s| apply_profile(s.vault_mut()?, profile))
 }
 
 #[derive(Serialize)]
@@ -1347,6 +1407,47 @@ mod tests {
         .unwrap();
         assert!(!t.s.tick(m + Duration::from_secs(15), w + Duration::from_secs(7200)));
         assert_eq!(t.s.state(), VaultState::Unlocked);
+    }
+
+    #[test]
+    fn profile_commands_round_trip() {
+        const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let mut t = session();
+        t.s.create(PW, Instant::now()).unwrap();
+        assert!(profile_view(t.s.vault().unwrap()).is_none());
+        let v = t.s.vault_mut().unwrap();
+        apply_profile(
+            v,
+            ProfileInput {
+                full_name: "Alex Morgan".into(),
+                username: "alex".into(),
+                picture: Some(PNG_B64.into()),
+            },
+        )
+        .unwrap();
+        let view = profile_view(v).unwrap();
+        assert_eq!(
+            (view.full_name.as_str(), view.username.as_str()),
+            ("Alex Morgan", "alex")
+        );
+        assert_eq!(
+            view.picture.as_deref(),
+            Some(&*format!("data:image/png;base64,{PNG_B64}"))
+        );
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["fullName"], "Alex Morgan");
+        let bad = apply_profile(
+            v,
+            ProfileInput {
+                full_name: "Alex".into(),
+                username: "alex".into(),
+                picture: Some("not base64!".into()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(bad.to_string(), "Use a PNG, JPEG or WebP under 64 KB");
+        assert!(t.s.lock());
+        assert_eq!(t.s.vault().unwrap_err(), SessionError::Locked);
     }
 
     #[test]

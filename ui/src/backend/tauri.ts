@@ -15,6 +15,7 @@ import type {
   SearchIndex,
   SecretDetail,
   SecretsView,
+  Profile,
   Settings,
   TaskDetail,
   TaskList,
@@ -174,6 +175,15 @@ export class TauriBackend implements Backend {
   }
 
   async decideTask() {}
+
+  profile() {
+    return call<Profile | null>("profile");
+  }
+
+  setProfile(p: Profile) {
+    const picture = p.picture === null ? null : p.picture.slice(p.picture.indexOf(",") + 1);
+    return call<void>("set_profile", { profile: { ...p, picture } });
+  }
 
   settings() {
     return call<Settings>("settings");
