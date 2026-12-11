@@ -64,7 +64,15 @@ export function App() {
   }, []);
 
   // Drop everything on screen: panels, menus and revealed values go with the remount.
+  // Once per lock: the Lock button's reply and the app's "locked" event both land
+  // here, and a second remount would replace the unlock screen just after it appeared.
+  const isLocked = useRef(false);
+  useEffect(() => {
+    isLocked.current = vault === "locked";
+  }, [vault]);
   const lockedUi = useCallback(() => {
+    if (isLocked.current) return;
+    isLocked.current = true;
     setVault("locked");
     setSecretKey(null);
     setSession((s) => s + 1);
