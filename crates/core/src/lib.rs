@@ -2,6 +2,7 @@
 //! No UI and no OS code lives here.
 
 pub mod crypto;
+pub mod generate;
 pub mod ipc;
 pub mod totp;
 pub mod vault;
