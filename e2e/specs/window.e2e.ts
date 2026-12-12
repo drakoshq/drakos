@@ -146,7 +146,7 @@ describe("The window frame", () => {
     // Closing brings the Emergency Kit up instead of quitting. Right after a reload the
     // page may not be listening for that yet, so press again until it shows; every
     // press must leave the app running.
-    const kit = $("button=Copy Secret Key");
+    const kit = $("h1=Save your Emergency Kit");
     const shown = await waitFor(async () => {
       if (await kit.isDisplayed()) return true;
       await button("Close").click();
