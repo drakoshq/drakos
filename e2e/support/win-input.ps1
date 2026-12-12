@@ -1,7 +1,7 @@
 # Real mouse input for the e2e suite on Windows: what WebDriver can't do
 # (drag a window, resize it from its edge). Reads the Drakos window's client
 # area in screen pixels and its minimised/maximised state.
-#   rect | state | restore | drag x1 y1 x2 y2 | dblclick x y
+#   rect | state | restore | drag x1 y1 x2 y2 | dblclick x y | probe x y [x y ...]
 param([Parameter(Mandatory)] [string] $Action, [Parameter(ValueFromRemainingArguments)] [int[]] $Points)
 $ErrorActionPreference = "Stop"
 
@@ -22,6 +22,18 @@ public static class DrakosInput {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  /// What sits at screen point (x, y): the window's class, whether it belongs to Drakos, and its hit-test answer.
+  public static string Probe(IntPtr drakos, int x, int y) {
+    var w = WindowFromPoint(new POINT { X = x, Y = y });
+    var cls = new System.Text.StringBuilder(128); GetClassName(w, cls, 128);
+    long hit = (long)SendMessage(w, 0x0084, IntPtr.Zero, (IntPtr)((y << 16) | (x & 0xFFFF)));
+    return x + "," + y + ": " + cls + (GetAncestor(w, 2) == drakos ? " (drakos)" : " (other)") + " hit=" + hit;
+  }
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
   static void Send(INPUT i) {
@@ -56,6 +68,12 @@ switch ($Action) {
     $p = New-Object DrakosInput+POINT
     [void][DrakosInput]::ClientToScreen($h, [ref]$p)
     @{ x = $p.X; y = $p.Y; width = $r.R - $r.L; height = $r.B - $r.T } | ConvertTo-Json -Compress
+  }
+  "probe" {
+    $wr = New-Object DrakosInput+RECT
+    [void][DrakosInput]::GetWindowRect($h, [ref]$wr)
+    "window rect " + $wr.L + "," + $wr.T + "," + $wr.R + "," + $wr.B
+    for ($i = 0; $i -lt $Points.Length; $i += 2) { [DrakosInput]::Probe($h, $Points[$i], $Points[$i + 1]) }
   }
   "state" {
     @{ minimized = [DrakosInput]::IsIconic($h); maximized = [DrakosInput]::IsZoomed($h) } | ConvertTo-Json -Compress

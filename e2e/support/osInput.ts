@@ -68,6 +68,11 @@ export function windowState(): { minimized: boolean; maximized: boolean } {
   return { minimized: state.includes("_NET_WM_STATE_HIDDEN"), maximized: state.includes("_NET_WM_STATE_MAXIMIZED_VERT") };
 }
 
+/** Windows only: what's under each point (window class, owner, hit-test), for failure reports. */
+export function probe(points: Point[]): string {
+  return win ? ps("probe", ...points.flatMap((p) => [p.x, p.y])) : "";
+}
+
 /** Bring a minimised window back. */
 export function restore() {
   if (win) return void ps("restore");

@@ -1,7 +1,7 @@
 // The frameless window, driven with real OS input where WebDriver can't reach.
 import { spawnSync } from "node:child_process";
 import { $, browser, expect } from "@wdio/globals";
-import { doubleClick, drag, restore, windowRect, windowState, type Point, type Rect } from "../support/osInput";
+import { doubleClick, drag, probe, restore, windowRect, windowState, type Point, type Rect } from "../support/osInput";
 import { enterVault, freshVault, invoke, restartApp, unlockWith, PASSWORD } from "../support/vault";
 import { cliPath } from "../wdio.conf";
 
@@ -35,10 +35,11 @@ async function screenPoint(selector: string, dx = 0.5, dy = 0.5): Promise<Point>
 const near = (a: number, b: number, by = 4) => Math.abs(a - b) <= by;
 
 /** Wait for the window's rect to pass `ok`; on failure, say where it was and where it went. */
-async function expectRect(before: Rect, ok: (r: Rect) => boolean) {
+async function expectRect(before: Rect, ok: (r: Rect) => boolean, detail = "") {
   let last = windowRect();
   const passed = await waitFor(() => ok((last = windowRect())), 5000);
-  if (!passed) throw new Error(`window went from ${JSON.stringify(before)} to ${JSON.stringify(last)}`);
+  if (!passed) throw new Error(`window went from ${JSON.stringify(before)} to ${JSON.stringify(last)}
+${detail}`);
 }
 const win = process.platform === "win32";
 
@@ -109,8 +110,10 @@ describe("The window frame", () => {
     // shadow on, it's in the invisible border just outside, as on any Windows 11 window.
     const d = win ? 3 : -2;
     const corner = { x: before.x + before.width + d, y: before.y + before.height + d };
+    const around = [-2, 1, 3, 5, 7].map((k) => ({ x: before.x + before.width + k, y: before.y + before.height + k }));
+    const seen = probe(around);
     drag(corner, { x: corner.x - 120, y: corner.y - 80 });
-    await expectRect(before, (r) => near(r.width, before.width - 120) && near(r.height, before.height - 80));
+    await expectRect(before, (r) => near(r.width, before.width - 120) && near(r.height, before.height - 80), seen);
   });
 
   it("the bar's own controls still click", async () => {
