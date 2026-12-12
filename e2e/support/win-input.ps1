@@ -23,11 +23,24 @@ public static class DrakosInput {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+  static void Send(INPUT i) {
+    if (SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))) != 1)
+      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "SendInput failed");
+  }
   public static void Button(bool down) {
     var i = new INPUT { type = 0 };
     i.mi.flags = down ? 0x0002u : 0x0004u; // LEFTDOWN / LEFTUP
-    if (SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))) != 1)
-      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "SendInput failed");
+    Send(i);
+  }
+  /// A real pointer move to screen pixel (x, y): absolute, over the whole virtual desktop.
+  public static void Move(int x, int y) {
+    int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
+    var i = new INPUT { type = 0 };
+    i.mi.dx = (int)Math.Round((x - vx) * 65535.0 / (vw - 1));
+    i.mi.dy = (int)Math.Round((y - vy) * 65535.0 / (vh - 1));
+    i.mi.flags = 0x0001u | 0x8000u | 0x4000u; // MOVE | ABSOLUTE | VIRTUALDESK
+    Send(i);
   }
 }
 "@
@@ -52,9 +65,14 @@ switch ($Action) {
     $x1, $y1, $x2, $y2 = $Points
     [void][DrakosInput]::SetForegroundWindow($h)
     [void][DrakosInput]::SetCursorPos($x1, $y1); Start-Sleep -Milliseconds 150
+    [DrakosInput]::Move($x1, $y1); Start-Sleep -Milliseconds 100
     [DrakosInput]::Button($true); Start-Sleep -Milliseconds 150
+    # A first small step past the app's 4 px drag threshold, then a pause while the
+    # system's move or resize loop starts, then the rest of the way.
+    $sx = [Math]::Sign($x2 - $x1) * 4; $sy = [Math]::Sign($y2 - $y1) * 4
+    [DrakosInput]::Move($x1 + $sx, $y1 + $sy); Start-Sleep -Milliseconds 400
     foreach ($i in 1..20) {
-      [void][DrakosInput]::SetCursorPos($x1 + ($x2 - $x1) * $i / 20, $y1 + ($y2 - $y1) * $i / 20)
+      [DrakosInput]::Move([int]($x1 + ($x2 - $x1) * $i / 20), [int]($y1 + ($y2 - $y1) * $i / 20))
       Start-Sleep -Milliseconds 20
     }
     Start-Sleep -Milliseconds 150
@@ -63,7 +81,7 @@ switch ($Action) {
   "dblclick" {
     $x, $y = $Points
     [void][DrakosInput]::SetForegroundWindow($h)
-    [void][DrakosInput]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 150
+    [void][DrakosInput]::SetCursorPos($x, $y); [DrakosInput]::Move($x, $y); Start-Sleep -Milliseconds 150
     foreach ($i in 1..2) { [DrakosInput]::Button($true); [DrakosInput]::Button($false); Start-Sleep -Milliseconds 60 }
     Start-Sleep -Milliseconds 300
   }

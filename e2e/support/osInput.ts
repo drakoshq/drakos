@@ -50,7 +50,10 @@ export function drag(from: Point, to: Point) {
   for (let i = 1; i <= 20; i++) {
     steps.push("mousemove", Math.round(from.x + ((to.x - from.x) * i) / 20), Math.round(from.y + ((to.y - from.y) * i) / 20), "sleep", 0.02);
   }
-  xdo("mousemove", from.x, from.y, "sleep", 0.15, "mousedown", 1, "sleep", 0.15, ...steps, "sleep", 0.15, "mouseup", 1, "sleep", 0.3);
+  // A first small step past the app's 4 px drag threshold, then a pause while the
+  // window manager's move or resize starts, then the rest of the way.
+  const first = [from.x + Math.sign(to.x - from.x) * 4, from.y + Math.sign(to.y - from.y) * 4];
+  xdo("mousemove", from.x, from.y, "sleep", 0.15, "mousedown", 1, "sleep", 0.15, "mousemove", ...first, "sleep", 0.4, ...steps, "sleep", 0.15, "mouseup", 1, "sleep", 0.3);
 }
 
 export function doubleClick(at: Point) {

@@ -1,7 +1,7 @@
 // The frameless window, driven with real OS input where WebDriver can't reach.
 import { spawnSync } from "node:child_process";
 import { $, browser, expect } from "@wdio/globals";
-import { doubleClick, drag, restore, windowRect, windowState, type Point } from "../support/osInput";
+import { doubleClick, drag, restore, windowRect, windowState, type Point, type Rect } from "../support/osInput";
 import { enterVault, freshVault, invoke, restartApp, unlockWith, PASSWORD } from "../support/vault";
 import { cliPath } from "../wdio.conf";
 
@@ -32,7 +32,14 @@ async function screenPoint(selector: string, dx = 0.5, dy = 0.5): Promise<Point>
   return { x: Math.round(w.x + x * dpr), y: Math.round(w.y + y * dpr) };
 }
 
-const near = (a: number, b: number) => Math.abs(a - b) <= 4;
+const near = (a: number, b: number, by = 4) => Math.abs(a - b) <= by;
+
+/** Wait for the window's rect to pass `ok`; on failure, say where it was and where it went. */
+async function expectRect(before: Rect, ok: (r: Rect) => boolean) {
+  let last = windowRect();
+  const passed = await waitFor(() => ok((last = windowRect())), 5000);
+  if (!passed) throw new Error(`window went from ${JSON.stringify(before)} to ${JSON.stringify(last)}`);
+}
 const win = process.platform === "win32";
 
 /** A text field by its label (labels point at their input with `for`). */
@@ -92,14 +99,18 @@ describe("The window frame", () => {
     const before = windowRect();
     const from = await screenPoint(".top > .grow");
     drag(from, { x: from.x - 120, y: from.y + 80 });
-    expect(await waitFor(() => near(windowRect().x, before.x - 120) && near(windowRect().y, before.y + 80), 5000)).toBe(true);
+    // The drag starts once the pointer has moved 4 px, so the window may trail by that much.
+    await expectRect(before, (r) => near(r.x, before.x - 120, 8) && near(r.y, before.y + 80, 8));
   });
 
   it("dragging the bottom-right edge resizes the window", async () => {
     const before = windowRect();
-    const corner = { x: before.x + before.width - 2, y: before.y + before.height - 2 };
+    // Linux: the resize border is inside the window's edge. Windows: with the window
+    // shadow on, it's in the invisible border just outside, as on any Windows 11 window.
+    const d = win ? 3 : -2;
+    const corner = { x: before.x + before.width + d, y: before.y + before.height + d };
     drag(corner, { x: corner.x - 120, y: corner.y - 80 });
-    expect(await waitFor(() => near(windowRect().width, before.width - 120) && near(windowRect().height, before.height - 80), 5000)).toBe(true);
+    await expectRect(before, (r) => near(r.width, before.width - 120) && near(r.height, before.height - 80));
   });
 
   it("the bar's own controls still click", async () => {
