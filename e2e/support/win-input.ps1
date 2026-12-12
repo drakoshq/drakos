@@ -12,7 +12,8 @@ public static class DrakosInput {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint data, flags, time; public IntPtr extra; }
-  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public MOUSEINPUT mi; public int pad1, pad2; }
+  // 40 bytes on x64: SendInput refuses any other size (and the union's largest member is MOUSEINPUT).
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public MOUSEINPUT mi; }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
@@ -21,11 +22,12 @@ public static class DrakosInput {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
   public static void Button(bool down) {
     var i = new INPUT { type = 0 };
     i.mi.flags = down ? 0x0002u : 0x0004u; // LEFTDOWN / LEFTUP
-    SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT)));
+    if (SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))) != 1)
+      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "SendInput failed");
   }
 }
 "@

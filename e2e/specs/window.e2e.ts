@@ -33,6 +33,7 @@ async function screenPoint(selector: string, dx = 0.5, dy = 0.5): Promise<Point>
 }
 
 const near = (a: number, b: number) => Math.abs(a - b) <= 4;
+const win = process.platform === "win32";
 
 /** A text field by its label (labels point at their input with `for`). */
 async function field(label: string) {
@@ -121,7 +122,9 @@ describe("The window frame", () => {
     expect(await waitFor(async () => (await footerText()).includes("Sam Lee"), 5000)).toBe(true);
   });
 
-  it("close is held while a new Secret Key exists only in memory", async () => {
+  // Windows keeps the new key in the system keychain too, so closing there loses
+  // nothing and is allowed (vault.rs key_at_risk). Linux CI has no keychain.
+  (win ? it.skip : it)("close is held while a new Secret Key exists only in memory", async () => {
     await freshVault();
     await invoke("vault_create", { password: PASSWORD });
     await keepRunning(false);
@@ -135,6 +138,11 @@ describe("The window frame", () => {
   });
 
   it("close quits once the key is safe", async () => {
+    if (win) {
+      await freshVault();
+      await invoke("vault_create", { password: PASSWORD });
+      await keepRunning(false);
+    }
     await invoke("copy_secret_key");
     await invoke("kit_saved");
     await browser.refresh();
