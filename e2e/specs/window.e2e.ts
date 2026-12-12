@@ -104,16 +104,15 @@ describe("The window frame", () => {
     await expectRect(before, (r) => near(r.x, before.x - 120, 8) && near(r.y, before.y + 80, 8));
   });
 
-  it("dragging the bottom-right edge resizes the window", async () => {
+  it("dragging the right edge resizes the window", async () => {
     const before = windowRect();
     // Linux: the resize border is inside the window's edge. Windows: with the window
     // shadow on, it's in the invisible border just outside, as on any Windows 11 window.
-    const d = win ? 3 : -2;
-    const corner = { x: before.x + before.width + d, y: before.y + before.height + d };
-    const around = [-2, 1, 3, 5, 7].map((k) => ({ x: before.x + before.width + k, y: before.y + before.height + k }));
-    const seen = probe(around);
-    drag(corner, { x: corner.x - 120, y: corner.y - 80 });
-    await expectRect(before, (r) => near(r.width, before.width - 120) && near(r.height, before.height - 80), seen);
+    // Halfway down the edge: the bottom corner can sit under the Windows taskbar.
+    const edge = { x: before.x + before.width + (win ? 3 : -2), y: before.y + Math.round(before.height / 2) };
+    const seen = probe([-2, 1, 3, 5].map((k) => ({ x: before.x + before.width + k, y: edge.y })));
+    drag(edge, { x: edge.x - 120, y: edge.y });
+    await expectRect(before, (r) => near(r.width, before.width - 120) && near(r.height, before.height) && near(r.x, before.x), seen);
   });
 
   it("the bar's own controls still click", async () => {
