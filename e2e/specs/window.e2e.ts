@@ -154,7 +154,13 @@ describe("The window frame", () => {
       expect(status()).toBe(0);
       return kit.isDisplayed();
     }, 10_000);
-    expect(shown).toBe(true);
+    if (!shown) {
+      // Never the key itself: only whether one is pending.
+      const pending = (await invoke<string | null>("kit_key")) !== null;
+      const { state } = await invoke<{ state: string }>("vault_state");
+      const page = await browser.execute(() => ({ hash: location.hash, h1: document.querySelector("h1")?.textContent ?? null }));
+      throw new Error(`Kit never showed: ${JSON.stringify({ ...page, state, pending })}`);
+    }
   });
 
   it("close quits once the key is safe", async () => {
