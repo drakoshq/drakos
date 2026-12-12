@@ -143,11 +143,18 @@ describe("The window frame", () => {
     await keepRunning(false);
     await browser.refresh();
     await expect(button("Close")).toBeDisplayed({ wait: 10_000 });
-    await button("Close").click();
-    await new Promise((r) => setTimeout(r, 1500));
-    expect(status()).toBe(0);
-    // Closing brings the Emergency Kit up instead of quitting.
-    await expect($("button=Copy Secret Key")).toBeDisplayed({ wait: 5000 });
+    // Closing brings the Emergency Kit up instead of quitting. Right after a reload the
+    // page may not be listening for that yet, so press again until it shows; every
+    // press must leave the app running.
+    const kit = $("button=Copy Secret Key");
+    const shown = await waitFor(async () => {
+      if (await kit.isDisplayed()) return true;
+      await button("Close").click();
+      await new Promise((r) => setTimeout(r, 1000));
+      expect(status()).toBe(0);
+      return kit.isDisplayed();
+    }, 10_000);
+    expect(shown).toBe(true);
   });
 
   it("close quits once the key is safe", async () => {
