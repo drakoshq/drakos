@@ -309,6 +309,10 @@ pub enum Purpose {
     Record = 2,
     /// The list of rows and their versions, so a replayed or deleted row is caught.
     Manifest = 3,
+    /// An agent's submission in the inbox: who, where, which names. Never the value.
+    InboxEntry = 4,
+    /// The value inside an inbox entry, opened only when the user approves.
+    InboxValue = 5,
 }
 
 fn aad(vault_id: &[u8; 16], row_id: &[u8; 16], version: u64, purpose: Purpose) -> Vec<u8> {
@@ -408,6 +412,89 @@ pub fn open(
         )
         .map(Zeroizing::new)
         .map_err(|_| CryptoError::Tampered)
+}
+
+// ---- The inbox's sealed box ------------------------------------------------
+//
+// Anyone holding the vault's public inbox key can seal; only the unlocked
+// vault (its inbox secret key) can open. An ephemeral X25519 key per seal,
+// HKDF-SHA256 over the shared secret, then the usual XChaCha20-Poly1305 seal
+// bound to the vault, the entry and the purpose.
+// Blob: `ephemeral public key ‖ nonce ‖ ciphertext ‖ tag`.
+
+const BOX_LABEL: &[u8] = b"drakos/inbox/v1";
+const PK: usize = 32;
+
+/// The X25519 public key for a secret key.
+pub fn public_key(sk: &Key32) -> [u8; 32] {
+    x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(sk.0)).to_bytes()
+}
+
+fn box_key(
+    shared: &x25519_dalek::SharedSecret,
+    vault_id: &[u8; 16],
+    eph_pk: &[u8; 32],
+    recipient: &[u8; 32],
+) -> Result<Key32, CryptoError> {
+    // A low-order point gives a shared secret everyone knows.
+    if !shared.was_contributory() {
+        return Err(CryptoError::Tampered);
+    }
+    let mut info = Vec::with_capacity(BOX_LABEL.len() + 2 * PK);
+    info.extend_from_slice(BOX_LABEL);
+    info.extend_from_slice(eph_pk);
+    info.extend_from_slice(recipient);
+    Ok(Key32(*hkdf32(vault_id, shared.as_bytes(), &info)))
+}
+
+/// Seal `plaintext` to the inbox public key `pk`.
+pub fn seal_to(
+    pk: &[u8; 32],
+    vault_id: &[u8; 16],
+    entry_id: &[u8; 16],
+    purpose: Purpose,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    seal_to_with(&mut OsRandom, pk, vault_id, entry_id, purpose, plaintext)
+}
+
+/// `seal_to` with the ephemeral key and nonce drawn from `rng`.
+pub fn seal_to_with(
+    rng: &mut dyn Random,
+    pk: &[u8; 32],
+    vault_id: &[u8; 16],
+    entry_id: &[u8; 16],
+    purpose: Purpose,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let eph = Key32::random_with(rng);
+    let eph_pk = public_key(&eph);
+    let shared = x25519_dalek::StaticSecret::from(eph.0)
+        .diffie_hellman(&x25519_dalek::PublicKey::from(*pk));
+    let key = box_key(&shared, vault_id, &eph_pk, pk)?;
+    let mut out = Vec::with_capacity(PK + NONCE + plaintext.len() + TAG);
+    out.extend_from_slice(&eph_pk);
+    out.extend(seal_with(rng, &key, vault_id, entry_id, 0, purpose, plaintext));
+    Ok(out)
+}
+
+/// Open a blob sealed to the public key of `sk`.
+pub fn open_from(
+    sk: &Key32,
+    vault_id: &[u8; 16],
+    entry_id: &[u8; 16],
+    purpose: Purpose,
+    blob: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    if blob.len() < PK + NONCE + TAG {
+        return Err(CryptoError::Tampered);
+    }
+    let (eph_pk, rest) = blob.split_at(PK);
+    let eph_pk: [u8; 32] = eph_pk.try_into().map_err(|_| CryptoError::Tampered)?;
+    let shared = x25519_dalek::StaticSecret::from(sk.0)
+        .diffie_hellman(&x25519_dalek::PublicKey::from(eph_pk));
+    let key = box_key(&shared, vault_id, &eph_pk, &public_key(sk))?;
+    open(&key, vault_id, entry_id, 0, purpose, rest)
 }
 
 pub fn random_id() -> [u8; 16] {
