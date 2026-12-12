@@ -3,6 +3,7 @@
 
 pub mod crypto;
 pub mod ipc;
+pub mod totp;
 pub mod vault;
 
 /// The one name every OS-level identifier derives from (app ID, keychain
