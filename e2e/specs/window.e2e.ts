@@ -34,6 +34,21 @@ async function screenPoint(selector: string, dx = 0.5, dy = 0.5): Promise<Point>
 
 const near = (a: number, b: number) => Math.abs(a - b) <= 4;
 
+/** A text field by its label (labels point at their input with `for`). */
+async function field(label: string) {
+  const id = await $(`label=${label}`).getAttribute("for");
+  return $(`[id="${id}"]`);
+}
+
+/** The sidebar profile's text, read from the page (WebKitWebDriver's getText can come back empty here). */
+const footerText = () => browser.execute(() => document.querySelector(".side .me")?.textContent ?? "");
+
+/** Turn "keep running when the window closes" on or off, through the app's own preferences command. */
+async function keepRunning(on: boolean) {
+  const { prefs } = await invoke<{ prefs: Record<string, unknown> }>("prefs_get");
+  await invoke("prefs_set", { prefs: { ...prefs, keepRunning: on } });
+}
+
 describe("The window frame", () => {
   before(async () => {
     await freshVault();
@@ -65,7 +80,7 @@ describe("The window frame", () => {
   });
 
   it("double-clicking the bar maximises, and the button follows", async () => {
-    doubleClick(await screenPoint(".top .grow"));
+    doubleClick(await screenPoint(".top > .grow"));
     await expect(button("Restore")).toBeDisplayed({ wait: 5000 });
     expect(windowState().maximized).toBe(true);
     await button("Restore").click();
@@ -74,7 +89,7 @@ describe("The window frame", () => {
 
   it("dragging the bar moves the window", async () => {
     const before = windowRect();
-    const from = await screenPoint(".top .grow");
+    const from = await screenPoint(".top > .grow");
     drag(from, { x: from.x - 120, y: from.y + 80 });
     expect(await waitFor(() => near(windowRect().x, before.x - 120) && near(windowRect().y, before.y + 80), 5000)).toBe(true);
   });
@@ -96,35 +111,34 @@ describe("The window frame", () => {
   it("the profile survives a lock", async () => {
     await $(".side .me").click();
     await expect($("h1=Profile")).toBeDisplayed();
-    const name = $("label=Full name");
-    await name.click();
-    await browser.keys(["Sam Lee"]);
-    const user = $("label=Username");
-    await user.click();
-    await browser.keys(["sam", "Enter"]);
-    await expect($(".side .me")).toHaveText(expect.stringContaining("@sam"), { wait: 5000 });
+    await (await field("Full name")).setValue("Sam Lee");
+    await (await field("Username")).setValue("sam");
+    await browser.keys(["Enter"]);
+    expect(await waitFor(async () => (await footerText()).includes("@sam"), 5000)).toBe(true);
     await $('.top button[aria-label^="Lock now"]').click();
     await unlockWith(PASSWORD);
-    await expect($(".side .me")).toHaveText(expect.stringContaining("Sam Lee"), { wait: 20_000 });
+    await expect($("a=Settings")).toBeDisplayed({ wait: 20_000 });
+    expect(await waitFor(async () => (await footerText()).includes("Sam Lee"), 5000)).toBe(true);
   });
 
   it("close is held while a new Secret Key exists only in memory", async () => {
     await freshVault();
     await invoke("vault_create", { password: PASSWORD });
+    await keepRunning(false);
     await browser.refresh();
-    await expect($("button=Copy Secret Key")).toBeDisplayed({ wait: 10_000 });
+    await expect(button("Close")).toBeDisplayed({ wait: 10_000 });
     await button("Close").click();
     await new Promise((r) => setTimeout(r, 1500));
     expect(status()).toBe(0);
-    await expect($("button=Copy Secret Key")).toBeDisplayed();
+    // Closing brings the Emergency Kit up instead of quitting.
+    await expect($("button=Copy Secret Key")).toBeDisplayed({ wait: 5000 });
   });
 
-  it("close quits when keep running is off", async () => {
+  it("close quits once the key is safe", async () => {
     await invoke("copy_secret_key");
     await invoke("kit_saved");
     await browser.refresh();
-    await expect($("a=Settings")).toBeDisplayed({ wait: 20_000 });
-    await invoke("prefs_set", { prefs: { ...(await invoke<{ prefs: object }>("prefs_get")).prefs, keepRunning: false } });
+    await expect(button("Close")).toBeDisplayed({ wait: 10_000 });
     await button("Close").click();
     expect(await waitFor(() => status() === 3, 5000)).toBe(true);
     await restartApp(cliPath);

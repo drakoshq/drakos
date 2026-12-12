@@ -38,6 +38,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 const tauriWindow: WindowApi = {
   minimize: () => getCurrentWindow().minimize(),
   toggleMaximize: () => getCurrentWindow().toggleMaximize(),
+  startDragging: () => getCurrentWindow().startDragging(),
   close: () => getCurrentWindow().close(),
   isMaximized: () => getCurrentWindow().isMaximized(),
   onResized(cb) {

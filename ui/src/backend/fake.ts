@@ -81,6 +81,9 @@ function fakeWindow(): WindowApi {
     async close() {
       record("close");
     },
+    async startDragging() {
+      record("startDragging");
+    },
     async isMaximized() {
       return maximized;
     },

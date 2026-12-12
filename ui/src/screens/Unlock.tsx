@@ -1,16 +1,20 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useApp, useData } from "../app/AppContext";
-import { useBackend } from "../backend/context";
+import { useAppInfo, useBackend } from "../backend/context";
 import { Button } from "../components/Button";
 import { Field } from "../components/Field";
 import { Mark } from "../components/Mark";
 import { WindowControls } from "../shell/WindowControls";
+import { barDrag } from "../shell/barDrag";
+import { labels } from "../lib/platform";
 import { formatAge } from "../lib/time";
 
 export function Center({ width, children }: { width: number; children: ReactNode }) {
+  const backend = useBackend();
+  const mac = labels(useAppInfo().platform).trafficLights;
   return (
     <div className="app">
-      <div className="gatebar" data-tauri-drag-region="deep">
+      <div className="gatebar" {...(mac ? { "data-tauri-drag-region": "deep" } : barDrag(backend.window))}>
         <WindowControls />
       </div>
       <div className="gate">

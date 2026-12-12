@@ -156,6 +156,8 @@ export type Saved = "saved" | "cancelled";
 export interface WindowApi {
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
+  /** Hands the pointer to the system to move the window (call while the button is held). */
+  startDragging(): Promise<void>;
   /** Asks to close: the app decides whether that hides, quits or shows the Emergency Kit. */
   close(): Promise<void>;
   isMaximized(): Promise<boolean>;

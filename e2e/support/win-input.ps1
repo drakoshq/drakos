@@ -30,7 +30,8 @@ public static class DrakosInput {
 }
 "@
 
-$h = [DrakosInput]::FindWindow($null, "Drakos")
+# [NullString]: PowerShell would pass $null to .NET as "", which no window class matches.
+$h = [DrakosInput]::FindWindow([NullString]::Value, "Drakos")
 if ($h -eq [IntPtr]::Zero) { throw "No Drakos window" }
 
 switch ($Action) {

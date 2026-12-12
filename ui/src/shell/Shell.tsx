@@ -12,6 +12,7 @@ import { ariaCombo, bindings, comboFromEvent, formatCombo, matches } from "../ap
 import { usePrefs } from "../prefs/AppearanceProvider";
 import { toHash, type Route } from "../lib/routes";
 import { WindowControls } from "./WindowControls";
+import { barDrag } from "./barDrag";
 
 export type Tab = "Secrets" | "Logins" | "Activity" | "Settings";
 
@@ -116,7 +117,7 @@ function TopBar({ crumbs, onSearch }: { crumbs: string[]; onSearch?: () => void 
   const mac = l.mod === "⌘";
   const lockLabel = `Lock now · auto-locks after ${minutes >= 60 ? `${minutes / 60} h` : `${minutes} min`}`;
   return (
-    <header className="top" style={l.trafficLights ? { paddingLeft: 84 } : undefined} data-tauri-drag-region="deep">
+    <header className="top" {...(l.trafficLights ? { style: { paddingLeft: 84 }, "data-tauri-drag-region": "deep" } : barDrag(backend.window))}>
       <WindowControls />
       <span className="mark">
         <Mark />

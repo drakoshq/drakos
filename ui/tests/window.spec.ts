@@ -58,18 +58,46 @@ test("bar controls still click", async ({ page }) => {
   await expect(page.getByLabel("Master password")).toBeVisible();
 });
 
-for (const platform of ["windows", "macos", "linux"]) {
-  test(`top bar drags on ${platform}`, async ({ page }) => {
+test("mac leaves the bar to the system's drag region", async ({ page }) => {
+  await unlock(page, "?platform=macos");
+  await expect(page.locator(".top")).toHaveAttribute("data-tauri-drag-region", "deep");
+});
+
+for (const platform of ["windows", "linux"]) {
+  // Dragging starts only once the pointer moves, so a double-click still reaches
+  // the page (a window manager takes the pointer as soon as a drag starts).
+  test(`bar drags and double-click maximises on ${platform}`, async ({ page }) => {
     await unlock(page, `?platform=${platform}`);
-    // "deep": the whole bar drags, except its buttons and links (Tauri's drag script skips those).
-    await expect(page.locator(".top")).toHaveAttribute("data-tauri-drag-region", "deep");
+    const bar = (await page.locator(".top > .grow").boundingBox())!;
+    const at = { x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 };
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.up();
+    expect(await calls(page)).toEqual([]);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 20, at.y + 10, { steps: 4 });
+    await page.mouse.up();
+    expect(await calls(page)).toEqual(["startDragging"]);
+    await page.mouse.dblclick(at.x, at.y);
+    expect(await calls(page)).toEqual(["startDragging", "toggleMaximize"]);
+    await expect(group(page).getByRole("button", { name: "Restore" })).toBeVisible();
+    // The bar's own controls never drag or maximise.
+    const search = (await page.getByRole("button", { name: "Search" }).boundingBox())!;
+    await page.mouse.move(search.x + 10, search.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(search.x + 40, search.y + 20, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Search" }).dblclick();
+    expect(await calls(page)).toEqual(["startDragging", "toggleMaximize"]);
   });
 }
 
 test("gate screens get the strip", async ({ page }) => {
   const strip = async (platform: string) => {
     const s = page.locator(".gatebar");
-    await expect(s).toHaveAttribute("data-tauri-drag-region", "deep");
+    if (platform === "macos") await expect(s).toHaveAttribute("data-tauri-drag-region", "deep");
+    else await expect(s).not.toHaveAttribute("data-tauri-drag-region", /.*/);
     expect((await s.boundingBox())!.height).toBe(52);
     await expect(group(page)).toHaveCount(platform === "macos" ? 0 : 1);
   };
