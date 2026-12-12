@@ -136,6 +136,15 @@ jobs:
           Write-Host "--- stderr"; Get-Content app-err.txt
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
           Start-Sleep -Seconds 2
+      - name: Screen size (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        # The runner's screen is 1024x768: too small for the whole window (min 1024x640),
+        # so its resize corner would sit off-screen. Match the Linux job's 1920x1080.
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
       - name: Run e2e (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
