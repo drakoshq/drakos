@@ -81,6 +81,8 @@ pub enum Actor {
     Codex,
     You,
     Extension,
+    /// An MCP agent other than Claude Code or Codex.
+    Agent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

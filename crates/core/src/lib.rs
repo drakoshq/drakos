@@ -1,6 +1,7 @@
 //! Drakos core: vault format, items and the IPC message types.
 //! No UI and no OS code lives here.
 
+pub mod agent;
 pub mod crypto;
 pub mod ipc;
 pub mod vault;
