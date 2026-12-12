@@ -27,6 +27,9 @@ impl Handler for AppIpc {
             Request::Hello { .. } => Response::Error {
                 code: ErrorCode::BadRequest,
             },
+            _ => Response::Error {
+                code: ErrorCode::NotAllowed,
+            },
         }
     }
 }

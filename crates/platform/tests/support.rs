@@ -15,6 +15,9 @@ impl Handler for StatusHandler {
                 vault: VaultState::None,
             },
             Request::Hello { .. } => unreachable!("hello is handled by the transport"),
+            _ => Response::Error {
+                code: drakos_core::ipc::ErrorCode::BadRequest,
+            },
         }
     }
 }
