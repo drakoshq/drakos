@@ -10,4 +10,4 @@ pub use model::{
     ModelError, PreviewEntry, PreviewStatus, Profile, ProjectNode, SearchSecret, SecretDetail,
     SecretRow, SecretsView, Settings, Vault, VersionRef,
 };
-pub use store::{Change, Header, Row, RowId, Store, Unlocked, VaultError};
+pub use store::{Change, Header, InboxRow, Row, RowId, Store, Unlocked, VaultError};

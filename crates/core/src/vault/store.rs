@@ -97,6 +97,39 @@ pub enum Change {
     Delete {
         id: RowId,
     },
+    /// Remove an answered inbox entry, in the same transaction as the answer.
+    DropInbox {
+        id: RowId,
+    },
+}
+
+/// A sealed inbox entry as stored: its id (the task id), when it arrived
+/// (Unix seconds, plaintext so a locked app can expire it) and the sealed blob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxRow {
+    pub id: RowId,
+    pub created: u64,
+    pub blob: Vec<u8>,
+}
+
+/// The inbox lives outside the manifest: entries arrive while the vault is
+/// locked, when the manifest's key isn't available. Created on first use, so
+/// vaults made before it (and the format test vector) are unchanged.
+const INBOX_TABLE: &str = "CREATE TABLE IF NOT EXISTS inbox (
+    id BLOB PRIMARY KEY,
+    created INTEGER NOT NULL,
+    blob BLOB NOT NULL
+)";
+
+fn has_inbox(conn: &Connection) -> Result<bool, VaultError> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'inbox'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    Ok(n == 1)
 }
 
 /// The keys of an unlocked vault. Zeroised on drop.
@@ -682,6 +715,14 @@ impl Store {
                         .map_err(sql_err)?)?;
                     manifest.insert(*id, version);
                 }
+                Change::DropInbox { id } => {
+                    if !has_inbox(&tx)? {
+                        return Err(VaultError::Corrupt);
+                    }
+                    one(tx
+                        .execute("DELETE FROM inbox WHERE id = ?1", [id.as_slice()])
+                        .map_err(sql_err)?)?;
+                }
                 Change::Delete { id } => {
                     // Deleting a row that isn't there means the caller's view is out of date.
                     if manifest.remove(id).is_none() {
@@ -708,6 +749,79 @@ impl Store {
         tx.commit().map_err(sql_err)?;
         *self.seen.borrow_mut() = Some(manifest);
         Ok(())
+    }
+
+    // ---- The inbox: no key needed ----
+
+    /// Store a sealed entry. Fails if the id is already there.
+    pub fn inbox_put(&self, id: &RowId, created: u64, blob: &[u8]) -> Result<(), VaultError> {
+        self.conn.execute(INBOX_TABLE, []).map_err(sql_err)?;
+        let created = i64::try_from(created).map_err(|_| VaultError::Corrupt)?;
+        one(self
+            .conn
+            .execute(
+                "INSERT INTO inbox (id, created, blob) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id.as_slice(), created, blob],
+            )
+            .map_err(sql_err)?)
+    }
+
+    /// Every entry, oldest first.
+    pub fn inbox_list(&self) -> Result<Vec<InboxRow>, VaultError> {
+        if !has_inbox(&self.conn)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, created, blob FROM inbox ORDER BY created, id")
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .map_err(sql_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, created, blob) = row.map_err(sql_err)?;
+            out.push(InboxRow {
+                id: blob16(id)?,
+                created: version_of(created)?,
+                blob,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn inbox_count(&self) -> Result<usize, VaultError> {
+        if !has_inbox(&self.conn)? {
+            return Ok(0);
+        }
+        let n: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM inbox", [], |r| r.get(0))
+            .map_err(sql_err)?;
+        usize::try_from(n).map_err(|_| VaultError::Corrupt)
+    }
+
+    /// When the entry arrived, if it's still waiting.
+    pub fn inbox_created(&self, id: &RowId) -> Result<Option<u64>, VaultError> {
+        if !has_inbox(&self.conn)? {
+            return Ok(None);
+        }
+        let created: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT created FROM inbox WHERE id = ?1",
+                [id.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        created.map(version_of).transpose()
     }
 
     /// Copy the encrypted file to `dest` with SQLite's online backup. Gives up
