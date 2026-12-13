@@ -1229,6 +1229,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "drakos-mcp"
+version = "0.0.1"
+dependencies = [
+ "drakos-core",
+ "drakos-platform",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "drakos-platform"
 version = "0.0.1"
 dependencies = [
