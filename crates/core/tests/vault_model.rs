@@ -1008,3 +1008,31 @@ fn profile_survives_other_saves() {
     let v = reopen(&t, &sk);
     assert_eq!(v.profile().unwrap().username, "alex");
 }
+
+#[test]
+fn unreadable_profile_never_locks_the_vault() {
+    let (t, v, sk) = new_vault();
+    drop(v);
+    raw_put(
+        &t,
+        &sk,
+        3,
+        r#"{"kind":"profile","full_name":"A","username":"ab","picture":"not base64!"}"#,
+    );
+    raw_put(&t, &sk, 4, r#"{"kind":"profile","full_name":"B"}"#);
+    let mut v = reopen(&t, &sk);
+    assert!(v.profile().is_none());
+    v.set_profile(profile("Alex", "alex", None)).unwrap();
+    drop(v);
+    let v = reopen(&t, &sk);
+    assert_eq!(v.profile().unwrap().username, "alex");
+    let store = Store::open(&t.path).unwrap();
+    let u = store.unlock(PW, &sk).unwrap();
+    let profiles = store
+        .read_all(&u)
+        .unwrap()
+        .iter()
+        .filter(|r| r.2.starts_with(br#"{"kind":"profile""#))
+        .count();
+    assert_eq!(profiles, 1);
+}

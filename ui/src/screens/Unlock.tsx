@@ -9,14 +9,21 @@ import { barDrag } from "../shell/barDrag";
 import { labels } from "../lib/platform";
 import { formatAge } from "../lib/time";
 
-export function Center({ width, children }: { width: number; children: ReactNode }) {
+/** The top strip of screens without the top bar: the window buttons, and the window drags from it. */
+export function GateBar() {
   const backend = useBackend();
   const mac = labels(useAppInfo().platform).trafficLights;
   return (
+    <div className="gatebar" {...(mac ? { "data-tauri-drag-region": "deep" } : barDrag(backend.window))}>
+      <WindowControls />
+    </div>
+  );
+}
+
+export function Center({ width, children }: { width: number; children: ReactNode }) {
+  return (
     <div className="app">
-      <div className="gatebar" {...(mac ? { "data-tauri-drag-region": "deep" } : barDrag(backend.window))}>
-        <WindowControls />
-      </div>
+      <GateBar />
       <div className="gate">
         <div style={{ width }}>{children}</div>
       </div>

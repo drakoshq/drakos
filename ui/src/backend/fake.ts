@@ -134,6 +134,8 @@ export class FakeBackend implements Backend {
   private settings_ = clone(fx.SETTINGS);
   private vaultName = fx.WORKSPACE.vaultName;
   private profile_: Profile | null;
+  /** Screen tests: the app's first question never gets an answer (a stalled start). */
+  private readonly hang: boolean;
   private agents_ = clone(fx.AGENTS);
   private projects_: ProjectNode[];
   private history_ = clone(fx.HISTORY);
@@ -143,8 +145,9 @@ export class FakeBackend implements Backend {
   /** The Kit was saved or the key copied: confirming it is allowed. */
   private keyOut = false;
 
-  constructor(opts: { fresh?: boolean; needsSecretKey?: boolean; empty?: boolean; now: Date }) {
+  constructor(opts: { fresh?: boolean; needsSecretKey?: boolean; empty?: boolean; hang?: boolean; now: Date }) {
     this.state = opts.fresh ? "none" : "locked";
+    this.hang = !!opts.hang;
     this.now = opts.now;
     this.needsKey = !!opts.needsSecretKey;
     this.projects_ = opts.empty ? [] : clone(fx.PROJECTS);
@@ -153,6 +156,7 @@ export class FakeBackend implements Backend {
   }
 
   async vaultState() {
+    if (this.hang) await new Promise<never>(() => {});
     return this.state;
   }
 

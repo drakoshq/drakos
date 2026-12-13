@@ -419,6 +419,16 @@ enum RecordRef<'a> {
     Profile(&'a Profile),
 }
 
+/// Whether a sealed record says it's a profile, whatever its other fields.
+fn is_profile(plain: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Kind<'a> {
+        #[serde(borrow)]
+        kind: &'a str,
+    }
+    serde_json::from_slice::<Kind<'_>>(plain).is_ok_and(|k| k.kind == "profile")
+}
+
 fn put(id: RowId, rec: RecordRef<'_>) -> Result<Change, ModelError> {
     let plaintext = Zeroizing::new(serde_json::to_vec(&rec).map_err(|_| VaultError::Corrupt)?);
     Ok(Change::Put { id, plaintext })
@@ -598,7 +608,17 @@ impl Vault {
         let (mut projects, mut secrets) = (Vec::new(), Vec::new());
         let (mut profile, mut extra_profiles) = (None, Vec::new());
         for (id, _, plain) in store.read_all(&unlocked)? {
-            match serde_json::from_slice::<Record>(&plain).map_err(|_| VaultError::Corrupt)? {
+            let record = match serde_json::from_slice::<Record>(&plain) {
+                Ok(r) => r,
+                // A profile this build can't read is cosmetic: set it aside (the next
+                // profile save removes it) rather than refuse the vault.
+                Err(_) if is_profile(&plain) => {
+                    extra_profiles.push(id);
+                    continue;
+                }
+                Err(_) => return Err(VaultError::Corrupt),
+            };
+            match record {
                 Record::Meta(m) if meta.is_none() => meta = Some((id, m)),
                 Record::Settings(s) if settings.is_none() => settings = Some((id, s)),
                 Record::Project(p) if p.id == id => projects.push(p),
