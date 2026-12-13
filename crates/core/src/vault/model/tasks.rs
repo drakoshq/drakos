@@ -169,6 +169,8 @@ pub struct TaskDetail {
     pub decided_by: Option<DecidedBy>,
     /// An always-allow rule can be made from this task.
     pub can_always_allow: bool,
+    /// For a task waiting on the user: what the card shows. Approving needs it.
+    pub fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -293,6 +295,23 @@ fn destination(project: &[String], env: Env) -> String {
 struct Pending {
     id: RowId,
     entry: Entry,
+    /// The sealed entry as stored, for the approval fingerprint.
+    blob: Vec<u8>,
+}
+
+/// What an approval card showed: the sealed entry (so its target, names and
+/// value) and which names replace a value. Approving needs the same one.
+fn fingerprint(blob: &[u8], replaces: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"drakos/approval/v1");
+    h.update((blob.len() as u64).to_be_bytes());
+    h.update(blob);
+    for r in replaces {
+        h.update([0]);
+        h.update(r.as_bytes());
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ---- The vault side --------------------------------------------------------
@@ -387,7 +406,11 @@ impl Vault {
         )
         .ok()?;
         let entry: Entry = serde_json::from_slice(&plain).ok()?;
-        Some(Pending { id: row.id, entry })
+        Some(Pending {
+            id: row.id,
+            entry,
+            blob: row.blob.clone(),
+        })
     }
 
     fn open_pending(&self, id: &RowId) -> Result<Option<Pending>, ModelError> {
@@ -552,14 +575,17 @@ impl Vault {
         Ok(changed)
     }
 
-    /// Approve or deny a waiting task. Approving a capture request that has
-    /// captured nothing is refused. `always_allow` adds a rule when the task
-    /// allows one.
+    /// Approve or deny a waiting task. Approving needs the fingerprint of the
+    /// card the user saw (`TaskDetail::fingerprint`): if the entry or its
+    /// replace answer changed since, nothing is saved. Approving a capture
+    /// request that has captured nothing is refused. `always_allow` adds a
+    /// rule when the task allows one.
     pub fn decide(
         &mut self,
         id: &RowId,
         approve: bool,
         always_allow: bool,
+        shown: Option<&str>,
         now: u64,
     ) -> Result<(), ModelError> {
         let p = self.open_pending(id)?.ok_or(ModelError::NotFound)?;
@@ -577,6 +603,9 @@ impl Vault {
             return Err(ModelError::NothingToApprove);
         }
         self.check_target(&p.entry.project, p.entry.env)?;
+        if shown != Some(fingerprint(&p.blob, &self.replaced_now(&p.entry)).as_str()) {
+            return Err(ModelError::Changed);
+        }
         if always_allow && Self::can_rule(&p.entry) {
             self.add_rule(&p.entry, now)?;
         }
@@ -630,9 +659,19 @@ impl Vault {
         }
     }
 
+    fn replaced_now(&self, e: &Entry) -> Vec<String> {
+        e.names
+            .iter()
+            .filter(|n| self.replaces(&e.project, e.env, n))
+            .cloned()
+            .collect()
+    }
+
     fn pending_detail(&self, p: &Pending, now: u64) -> TaskDetail {
         let e = &p.entry;
         let status = Self::pending_status(e, now);
+        let replaces = self.replaced_now(e);
+        let fingerprint = (status == TaskStatus::NeedsYou).then(|| fingerprint(&p.blob, &replaces));
         TaskDetail {
             summary: Self::summary_of(
                 &p.id, &e.names, &e.project, e.env, &e.agent, status, e.created,
@@ -640,12 +679,7 @@ impl Vault {
             kind: e.kind,
             quote: e.note.clone(),
             names: e.names.clone(),
-            replaces: e
-                .names
-                .iter()
-                .filter(|n| self.replaces(&e.project, e.env, n))
-                .cloned()
-                .collect(),
+            replaces,
             project: e.project.clone(),
             env: e.env,
             site: e.site.clone(),
@@ -653,6 +687,7 @@ impl Vault {
             resolved_at: None,
             decided_by: None,
             can_always_allow: Self::can_rule(e) && status == TaskStatus::NeedsYou,
+            fingerprint,
         }
     }
 
@@ -672,6 +707,7 @@ impl Vault {
             resolved_at: Some(iso(t.resolved)),
             decided_by: Some(t.decided_by),
             can_always_allow: false,
+            fingerprint: None,
         }
     }
 

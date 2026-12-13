@@ -91,6 +91,16 @@ fn file_never_holds_the_value(path: &Path) {
     }
 }
 
+/// Approve as the card does: with the fingerprint of what it showed.
+fn approve(t: &mut T, id: &[u8; 16], always: bool, now: u64) -> Result<(), ModelError> {
+    let fp = t.v().task_detail(id, now).ok().and_then(|d| d.fingerprint);
+    t.v().decide(id, true, always, fp.as_deref(), now)
+}
+
+fn deny(t: &mut T, id: &[u8; 16], now: u64) -> Result<(), ModelError> {
+    t.v().decide(id, false, false, None, now)
+}
+
 fn json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap()
 }
@@ -122,7 +132,7 @@ fn an_add_waits_sealed_and_approval_saves_it() {
             .is_err()
     );
 
-    t.v().decide(&id, true, false, T0 + 10).unwrap();
+    approve(&mut t, &id, false, T0 + 10).unwrap();
     assert_eq!(
         &*t.v()
             .value(&["acme".into()], "RESEND_API_KEY", Env::Development)
@@ -136,10 +146,7 @@ fn an_add_waits_sealed_and_approval_saves_it() {
     assert_eq!(history.history[0].by, Actor::Claude);
     assert_eq!(history.history[0].site.as_deref(), Some("resend.com"));
     // Answered once: a second answer finds nothing to answer.
-    assert_eq!(
-        t.v().decide(&id, false, false, T0 + 30),
-        Err(ModelError::NotFound)
-    );
+    assert_eq!(deny(&mut t, &id, T0 + 30), Err(ModelError::NotFound));
     // The record survives a lock, and still holds no value.
     t.lock();
     file_never_holds_the_value(&t.path);
@@ -155,7 +162,7 @@ fn deny_and_expiry_destroy_the_sealed_value() {
     let mut t = vault();
     let denied = t.v().submit(&add("A_KEY", None), Some(VALUE), T0).unwrap();
     let left = t.v().submit(&add("B_KEY", None), Some(VALUE), T0).unwrap();
-    t.v().decide(&denied, false, false, T0 + 1).unwrap();
+    deny(&mut t, &denied, T0 + 1).unwrap();
     assert_eq!(
         t.v().task_detail(&denied, T0 + 1).unwrap().summary.status,
         TaskStatus::Denied
@@ -167,7 +174,7 @@ fn deny_and_expiry_destroy_the_sealed_value() {
     );
     assert!(t.v().sweep(T0 + 600).unwrap());
     assert_eq!(
-        t.v().decide(&left, true, false, T0 + 601),
+        approve(&mut t, &left, false, T0 + 601),
         Err(ModelError::NotFound)
     );
     let store = t.lock();
@@ -198,7 +205,7 @@ fn replacing_a_value_says_so_and_keeps_the_old_one() {
         t.v().task_detail(&id, T0).unwrap().replaces,
         vec!["OLD_KEY"]
     );
-    t.v().decide(&id, true, false, T0 + 1).unwrap();
+    approve(&mut t, &id, false, T0 + 1).unwrap();
     let old = t
         .v()
         .history_values(&["acme".into()], "OLD_KEY", Env::Development)
@@ -216,7 +223,7 @@ fn rules_save_new_names_and_nothing_else() {
         .v()
         .submit(&add("NEW_ONE", Some("resend.com")), Some(VALUE), T0)
         .unwrap();
-    t.v().decide(&first, true, true, T0 + 1).unwrap();
+    approve(&mut t, &first, true, T0 + 1).unwrap();
     let rules = t.v().rules_view();
     assert_eq!(rules.len(), 1);
     assert_eq!(
@@ -306,10 +313,10 @@ fn requests_wait_for_the_extension_and_can_be_cancelled() {
     assert_eq!(d.summary.title, "STRIPE_SECRET_KEY, STRIPE_PUBLISHABLE_KEY");
     // Nothing was captured, so there's nothing to approve.
     assert_eq!(
-        t.v().decide(&id, true, false, T0 + 1),
+        approve(&mut t, &id, false, T0 + 1),
         Err(ModelError::NothingToApprove)
     );
-    t.v().decide(&id, false, false, T0 + 1).unwrap();
+    deny(&mut t, &id, T0 + 1).unwrap();
     assert_eq!(t.v().task_status(&id, T0 + 1), Some(TaskStatus::Denied));
 }
 
@@ -347,7 +354,7 @@ fn submissions_land_while_locked_and_wait_for_unlock() {
         .v()
         .submit(&add("FIRST", Some("resend.com")), Some(VALUE), T0)
         .unwrap();
-    t.v().decide(&first, true, true, T0).unwrap();
+    approve(&mut t, &first, true, T0).unwrap();
 
     let store = t.lock();
     let new = tasks::submit_locked(
@@ -436,4 +443,80 @@ fn agents_are_remembered_by_name_and_program() {
     t.lock();
     t.unlock();
     assert_eq!(t.v().agents_view().len(), 2);
+}
+
+/// An approval applies exactly what the card showed: the same sealed entry
+/// (target, name, value) and the same new-or-replace answer.
+#[test]
+fn an_approval_binds_to_what_was_shown() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use drakos_core::crypto::{self, Purpose};
+    let mut t = vault();
+    let id = t.v().submit(&add("BOUND", None), Some(VALUE), T0).unwrap();
+    let shown = t.v().task_detail(&id, T0).unwrap().fingerprint.unwrap();
+    // No fingerprint, or a wrong one: refused.
+    assert_eq!(
+        t.v().decide(&id, true, false, None, T0),
+        Err(ModelError::Changed)
+    );
+    assert_eq!(
+        t.v().decide(&id, true, false, Some("00"), T0),
+        Err(ModelError::Changed)
+    );
+
+    // Someone with the file swaps the entry for one with another value and
+    // target, sealed to the (public) inbox key under the same id.
+    let (vault_id, pk) = (t.v().header().vault_id, t.v().header().inbox_pk);
+    let evil = crypto::seal_to(&pk, &vault_id, &id, Purpose::InboxValue, b"evil").unwrap();
+    let entry = serde_json::json!({
+        "kind": "add", "agent": "Claude Code", "program": CLAUDE,
+        "project": ["acme", "api"], "env": "Production", "names": ["BOUND"],
+        "site": null, "note": "", "created": T0, "value": STANDARD.encode(evil)
+    });
+    let blob = crypto::seal_to(
+        &pk,
+        &vault_id,
+        &id,
+        Purpose::InboxEntry,
+        entry.to_string().as_bytes(),
+    )
+    .unwrap();
+    let store = t.lock();
+    let c = rusqlite::Connection::open(&t.path).unwrap();
+    c.execute("UPDATE inbox SET blob = ?1", [blob]).unwrap();
+    drop((c, store));
+    t.unlock();
+    assert_eq!(
+        t.v().decide(&id, true, false, Some(&shown), T0 + 1),
+        Err(ModelError::Changed)
+    );
+    assert!(
+        t.v()
+            .value(&["acme".into(), "api".into()], "BOUND", Env::Production)
+            .is_err()
+    );
+
+    // A name that became a replace after the card was shown: refused too.
+    let mut t = vault();
+    let id = t.v().submit(&add("LATER", None), Some(VALUE), T0).unwrap();
+    let shown = t.v().task_detail(&id, T0).unwrap().fingerprint.unwrap();
+    t.v()
+        .add(
+            &["acme".into()],
+            Env::Development,
+            vec![("LATER".into(), "mine".to_string().into())],
+            Actor::You,
+        )
+        .unwrap();
+    assert_eq!(
+        t.v().decide(&id, true, false, Some(&shown), T0 + 1),
+        Err(ModelError::Changed)
+    );
+    let again = t.v().task_detail(&id, T0 + 1).unwrap();
+    assert_eq!(again.replaces, vec!["LATER"]);
+    t.v()
+        .decide(&id, true, false, again.fingerprint.as_deref(), T0 + 1)
+        .unwrap();
+    // Answered tasks have nothing left to approve.
+    assert_eq!(t.v().task_detail(&id, T0 + 2).unwrap().fingerprint, None);
 }

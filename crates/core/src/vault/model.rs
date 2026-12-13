@@ -67,6 +67,8 @@ pub enum ModelError {
     NoSuchEnv,
     #[error("Nothing to approve yet")]
     NothingToApprove,
+    #[error("This request changed. Check it again")]
+    Changed,
 }
 
 // ---- Shared vocabulary --------------------------------------------------
