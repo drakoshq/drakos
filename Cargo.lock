@@ -1203,7 +1203,9 @@ version = "0.0.1"
 dependencies = [
  "clap",
  "drakos-core",
+ "drakos-mcp",
  "drakos-platform",
+ "serde_json",
  "tokio",
 ]
 
