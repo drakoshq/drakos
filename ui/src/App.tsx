@@ -9,7 +9,7 @@ import { CreateVault } from "./screens/CreateVault";
 import { EmergencyKit } from "./screens/EmergencyKit";
 import { Unlock } from "./screens/Unlock";
 import { SecretsPage } from "./screens/secrets/SecretsPage";
-import { Logins } from "./screens/Logins";
+import { LoginsPage } from "./screens/logins/LoginsPage";
 import { ActivityPage } from "./screens/activity/ActivityPage";
 import { TaskDetail } from "./screens/activity/TaskDetail";
 import { SettingsPage } from "./screens/settings/SettingsPage";
@@ -189,7 +189,7 @@ function Screen({ route }: { route: Route }) {
     case "secrets":
       return <SecretsPage project={route.project} />;
     case "logins":
-      return <Logins loginId={route.loginId} />;
+      return <LoginsPage filter={route.filter} loginId={route.loginId} />;
     case "activity":
       return <ActivityPage filter={route.filter} />;
     case "task":

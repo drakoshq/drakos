@@ -407,10 +407,10 @@ impl Vault {
         Ok(())
     }
 
-    /// Every login (no passwords), sorted by title, with the sidebar's counts.
+    /// Every login (no passwords): favourites first, then by title; with the sidebar's counts.
     pub fn logins_view(&self) -> LoginsView {
         let mut logins: Vec<LoginSummary> = self.logins.iter().map(|l| self.summary(l)).collect();
-        logins.sort_by_cached_key(|l| (l.title.to_lowercase(), l.id.clone()));
+        logins.sort_by_cached_key(|l| (!l.favorite, l.title.to_lowercase(), l.id.clone()));
         let counts = LoginCounts {
             all: logins.len(),
             favorites: logins.iter().filter(|l| l.favorite).count(),

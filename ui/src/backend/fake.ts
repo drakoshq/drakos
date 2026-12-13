@@ -511,7 +511,7 @@ export class FakeBackend implements Backend {
   async logins(): Promise<LoginsView> {
     const logins = this.logins_
       .map((l) => this.summary(l))
-      .sort((a, b) => a.title.toLowerCase().localeCompare(b.title.toLowerCase()) || a.id.localeCompare(b.id));
+      .sort((a, b) => +b.favorite - +a.favorite || a.title.toLowerCase().localeCompare(b.title.toLowerCase()) || a.id.localeCompare(b.id));
     return {
       logins,
       counts: { all: logins.length, favorites: logins.filter((l) => l.favorite).length, weak: logins.filter((l) => l.weak).length },

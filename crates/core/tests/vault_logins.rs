@@ -458,6 +458,7 @@ fn favourites_and_delete() {
         .unwrap();
     v.set_login_favorite(&b, true).unwrap();
     assert_eq!(v.logins_view().counts.favorites, 1);
+    assert_eq!(v.logins_view().logins[0].title, "B", "favourites first");
     v.delete_login(&a).unwrap();
     assert_eq!(v.login_detail(&a, 0).unwrap_err(), ModelError::NotFound);
     assert_eq!(v.delete_login(&a).unwrap_err(), ModelError::NotFound);

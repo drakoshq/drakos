@@ -27,7 +27,7 @@ test("the sidebar counts come from the logins", async () => {
     { name: "Personal", count: 3 },
     { name: "Work", count: 4 },
   ]);
-  expect(v.logins.map((l) => l.title)).toEqual(["Cloudflare", "Discord", "GitHub", "Google", "Old forum", "Resend", "Stripe", "Vercel"]);
+  expect(v.logins.map((l) => l.title)).toEqual(["GitHub", "Cloudflare", "Discord", "Google", "Old forum", "Resend", "Stripe", "Vercel"]);
 });
 
 test("lists and details never carry a password", async () => {
