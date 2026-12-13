@@ -1036,3 +1036,48 @@ fn unreadable_profile_never_locks_the_vault() {
         .count();
     assert_eq!(profiles, 1);
 }
+
+/// Records from a newer Drakos (or a probe) may name an actor or a kind of
+/// change this build doesn't know. The vault still opens, and saves on.
+#[test]
+fn unknown_actor_and_kind_never_lock_the_vault() {
+    let (t, v, sk) = new_vault();
+    drop(v);
+    let hex = |b: u8| format!("{b:02x}").repeat(16);
+    raw_put(
+        &t,
+        &sk,
+        5,
+        &format!(
+            r#"{{"kind":"project","id":"{}","name":"acme","parent":null,"envs":["Development","Staging","Production"],"created_at":"2026-12-01T00:00:00Z"}}"#,
+            hex(5)
+        ),
+    );
+    raw_put(
+        &t,
+        &sk,
+        6,
+        &format!(
+            r#"{{"kind":"secret","id":"{}","project":"{}","name":"K","notes":"","values":{{"Development":[{{"value":"v1","at":"2026-12-01T00:00:00Z","by":"Cursor","kind":"exploded"}}]}}}}"#,
+            hex(6),
+            hex(5)
+        ),
+    );
+    // Agent records this build can't read are set aside, like profiles.
+    raw_put(&t, &sk, 7, r#"{"kind":"task","id":"nope"}"#);
+    raw_put(&t, &sk, 8, r#"{"kind":"rule","site":7}"#);
+    raw_put(&t, &sk, 9, r#"{"kind":"agent"}"#);
+    let mut v = reopen(&t, &sk);
+    let d = v.detail(&p("acme"), "K").unwrap();
+    assert_eq!(d.history[0].by, Actor::Agent);
+    assert_eq!(
+        serde_json::to_value(&d.history[0]).unwrap()["kind"],
+        "edited"
+    );
+    assert!(v.rules_view().is_empty() && v.agents_view().is_empty());
+    v.set_value(&p("acme"), "K", Env::Development, z("v2"), Actor::You)
+        .unwrap();
+    drop(v);
+    let v = reopen(&t, &sk);
+    assert_eq!(v.detail(&p("acme"), "K").unwrap().history.len(), 2);
+}

@@ -88,7 +88,9 @@ pub enum Actor {
     Codex,
     You,
     Extension,
-    /// An MCP agent other than Claude Code or Codex.
+    /// An MCP agent other than Claude Code or Codex, and any actor a newer
+    /// Drakos wrote that this build doesn't know.
+    #[serde(other)]
     Agent,
 }
 
@@ -96,9 +98,11 @@ pub enum Actor {
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Added,
-    Edited,
     Rotated,
     Captured,
+    /// Also any kind of change a newer Drakos wrote that this build doesn't know.
+    #[serde(other)]
+    Edited,
 }
 
 /// A secret value. Zeroised on drop, never printed.
@@ -445,14 +449,26 @@ enum RecordRef<'a> {
     Agent(&'a AgentRec),
 }
 
-/// Whether a sealed record says it's a profile, whatever its other fields.
-fn is_profile(plain: &[u8]) -> bool {
+/// What kind a sealed record says it is, whatever its other fields.
+fn record_kind(plain: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
-    struct Kind<'a> {
-        #[serde(borrow)]
-        kind: &'a str,
+    struct Kind {
+        kind: String,
     }
-    serde_json::from_slice::<Kind<'_>>(plain).is_ok_and(|k| k.kind == "profile")
+    serde_json::from_slice::<Kind>(plain).ok().map(|k| k.kind)
+}
+
+fn is_profile(plain: &[u8]) -> bool {
+    record_kind(plain).as_deref() == Some("profile")
+}
+
+/// Agent records (tasks, rules, agents) this build can't read: left in the
+/// file untouched. A rule that can't be read just doesn't apply.
+fn is_agent_record(plain: &[u8]) -> bool {
+    matches!(
+        record_kind(plain).as_deref(),
+        Some("task" | "rule" | "agent")
+    )
 }
 
 fn put(id: RowId, rec: RecordRef<'_>) -> Result<Change, ModelError> {
@@ -650,6 +666,7 @@ impl Vault {
                     extra_profiles.push(id);
                     continue;
                 }
+                Err(_) if is_agent_record(&plain) => continue,
                 Err(_) => return Err(VaultError::Corrupt),
             };
             match record {
