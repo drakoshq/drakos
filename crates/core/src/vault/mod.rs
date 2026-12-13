@@ -5,6 +5,7 @@ pub mod dotenv;
 pub mod model;
 pub mod store;
 
+pub use model::tasks;
 pub use model::{
     Actor, Env, EnvCounts, EnvPreview, EnvSet, HistoryEntry, Inherited, Kind, MAX_PICTURE_BYTES,
     ModelError, PreviewEntry, PreviewStatus, Profile, ProjectNode, SearchSecret, SecretDetail,

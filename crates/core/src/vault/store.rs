@@ -140,8 +140,14 @@ pub struct Unlocked {
     #[allow(dead_code)]
     account_sk: Key32,
     vault_key: Key32,
-    #[allow(dead_code)]
     inbox_sk: Key32,
+}
+
+impl Unlocked {
+    /// Opens inbox entries. Only the unlocked vault holds it.
+    pub(crate) fn inbox_sk(&self) -> &Key32 {
+        &self.inbox_sk
+    }
 }
 
 impl fmt::Debug for Unlocked {
@@ -773,7 +779,11 @@ impl Store {
         }
         let mut stmt = self
             .conn
-            .prepare("SELECT id, created, blob FROM inbox ORDER BY created, id")
+            // Outside the manifest, so anyone with the file can write here:
+            // read whatever is there as bytes, and skip what can't be an entry.
+            .prepare(
+                "SELECT CAST(id AS BLOB), created, CAST(blob AS BLOB) FROM inbox ORDER BY created, id",
+            )
             .map_err(sql_err)?;
         let rows = stmt
             .query_map([], |r| {
@@ -786,12 +796,12 @@ impl Store {
             .map_err(sql_err)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, created, blob) = row.map_err(sql_err)?;
-            out.push(InboxRow {
-                id: blob16(id)?,
-                created: version_of(created)?,
-                blob,
-            });
+            let Ok((id, created, blob)) = row else {
+                continue;
+            };
+            if let (Ok(id), Ok(created)) = (blob16(id), version_of(created)) {
+                out.push(InboxRow { id, created, blob });
+            }
         }
         Ok(out)
     }

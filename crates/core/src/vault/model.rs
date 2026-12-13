@@ -15,6 +15,9 @@ use super::dotenv::{self, LineError, MAX_VALUE};
 use super::store::{Change, Header, RowId, Store, Unlocked, VaultError};
 use crate::crypto::{self, KdfParams, SecretKey};
 
+pub mod tasks;
+use tasks::{AgentRec, RuleRec, TaskRec};
+
 pub const DEFAULT_VAULT_NAME: &str = "My vault";
 pub const AUTO_LOCK_MINUTES: [u32; 5] = [1, 5, 15, 30, 60];
 pub const CLIPBOARD_CLEAR_SECONDS: [u32; 4] = [10, 30, 60, 90];
@@ -60,6 +63,10 @@ pub enum ModelError {
     BadUsername,
     #[error("Use a PNG, JPEG or WebP under 64 KB")]
     BadPicture,
+    #[error("The project has no such environment")]
+    NoSuchEnv,
+    #[error("Nothing to approve yet")]
+    NothingToApprove,
 }
 
 // ---- Shared vocabulary --------------------------------------------------
@@ -384,11 +391,22 @@ impl SecretRec {
     }
 
     fn push(&mut self, env: Env, value: SecretValue, by: Actor, kind: Kind) {
+        self.push_from(env, value, by, kind, None);
+    }
+
+    fn push_from(
+        &mut self,
+        env: Env,
+        value: SecretValue,
+        by: Actor,
+        kind: Kind,
+        source: Option<String>,
+    ) {
         self.values.entry(env).or_default().push(Version {
             value,
             at: now_iso(),
             by,
-            source: None,
+            source,
             kind,
         });
     }
@@ -406,6 +424,9 @@ enum Record {
     Project(ProjectRec),
     Secret(SecretRec),
     Profile(Profile),
+    Task(TaskRec),
+    Rule(RuleRec),
+    Agent(AgentRec),
     /// A kind from a newer Drakos: kept in the file, not touched.
     #[serde(other)]
     Unknown,
@@ -419,6 +440,9 @@ enum RecordRef<'a> {
     Project(&'a ProjectRec),
     Secret(&'a SecretRec),
     Profile(&'a Profile),
+    Task(&'a TaskRec),
+    Rule(&'a RuleRec),
+    Agent(&'a AgentRec),
 }
 
 fn put(id: RowId, rec: RecordRef<'_>) -> Result<Change, ModelError> {
@@ -483,7 +507,7 @@ pub fn now_iso() -> String {
     iso(secs)
 }
 
-fn iso(secs: u64) -> String {
+pub(crate) fn iso(secs: u64) -> String {
     // Howard Hinnant's days-to-civil algorithm.
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let rem = secs % 86_400;
@@ -539,6 +563,10 @@ pub struct Vault {
     extra_profiles: Vec<RowId>,
     projects: Vec<ProjectRec>,
     secrets: Vec<SecretRec>,
+    /// Answered agent tasks. Waiting ones are in the inbox.
+    tasks: Vec<TaskRec>,
+    rules: Vec<RuleRec>,
+    agents: Vec<AgentRec>,
 }
 
 impl fmt::Debug for Vault {
@@ -590,6 +618,9 @@ impl Vault {
             extra_profiles: Vec::new(),
             projects: Vec::new(),
             secrets: Vec::new(),
+            tasks: Vec::new(),
+            rules: Vec::new(),
+            agents: Vec::new(),
         };
         Ok((vault, sk))
     }
@@ -599,6 +630,7 @@ impl Vault {
         let (mut meta, mut settings) = (None, None);
         let (mut projects, mut secrets) = (Vec::new(), Vec::new());
         let (mut profile, mut extra_profiles) = (None, Vec::new());
+        let (mut tasks, mut rules, mut agents) = (Vec::new(), Vec::new(), Vec::new());
         for (id, _, plain) in store.read_all(&unlocked)? {
             match serde_json::from_slice::<Record>(&plain).map_err(|_| VaultError::Corrupt)? {
                 Record::Meta(m) if meta.is_none() => meta = Some((id, m)),
@@ -608,6 +640,9 @@ impl Vault {
                 // A spare profile is cosmetic: never a reason to refuse the vault.
                 Record::Profile(p) if profile.is_none() => profile = Some((id, p)),
                 Record::Profile(_) => extra_profiles.push(id),
+                Record::Task(t) if t.id == id => tasks.push(t),
+                Record::Rule(r) if r.id == id => rules.push(r),
+                Record::Agent(a) if a.id == id => agents.push(a),
                 Record::Unknown => {}
                 _ => return Err(VaultError::Corrupt),
             }
@@ -624,6 +659,9 @@ impl Vault {
             extra_profiles,
             projects,
             secrets,
+            tasks,
+            rules,
+            agents,
         })
     }
 
@@ -1022,6 +1060,32 @@ impl Vault {
         entries: Vec<(String, Zeroizing<String>)>,
         by: Actor,
     ) -> Result<(), ModelError> {
+        let (changes, updated) = self.prepare_add(path, env, entries, by, None)?;
+        self.write(&changes)?;
+        self.apply_add(updated);
+        Ok(())
+    }
+
+    fn apply_add(&mut self, updated: Vec<(Option<usize>, SecretRec)>) {
+        for (at, rec) in updated {
+            match at {
+                Some(i) => self.secrets[i] = rec,
+                None => self.secrets.push(rec),
+            }
+        }
+    }
+
+    /// The writes `add` makes, without making them, so another record (an
+    /// agent task) can land in the same transaction.
+    #[allow(clippy::type_complexity)]
+    fn prepare_add(
+        &self,
+        path: &[String],
+        env: Env,
+        entries: Vec<(String, Zeroizing<String>)>,
+        by: Actor,
+        source: Option<String>,
+    ) -> Result<(Vec<Change>, Vec<(Option<usize>, SecretRec)>), ModelError> {
         let project = self.find(path)?.id;
         let mut seen = HashSet::new();
         for (name, value) in &entries {
@@ -1060,21 +1124,14 @@ impl Vault {
             } else {
                 Kind::Added
             };
-            rec.push(env, SecretValue(value), by, kind);
+            rec.push_from(env, SecretValue(value), by, kind, source.clone());
             updated.push((at, rec));
         }
         let changes = updated
             .iter()
             .map(|(_, r)| put(r.id, RecordRef::Secret(r)))
             .collect::<Result<Vec<_>, _>>()?;
-        self.write(&changes)?;
-        for (at, rec) in updated {
-            match at {
-                Some(i) => self.secrets[i] = rec,
-                None => self.secrets.push(rec),
-            }
-        }
-        Ok(())
+        Ok((changes, updated))
     }
 
     /// Parse `.env` text here (the one parser) and add every entry, or nothing if
