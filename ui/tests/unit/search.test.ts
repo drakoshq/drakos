@@ -50,3 +50,15 @@ test("no action for unknown providers or short queries", () => {
   expect(searchAll("zzz", index, ctx).actions).toEqual([]);
   expect(searchAll("re", index, ctx).actions).toEqual([]);
 });
+
+test("logins match on usernames too, but never on anything secret", () => {
+  const r = searchAll("devuser2019", index, ctx);
+  expect(r.logins.map((h) => `${h.title} ${h.sub}`)).toEqual(["forum.example.com devuser2019"]);
+  expect(r.logins[0]!.ranges).toEqual([]);
+  expect(searchAll("harbor-quartz", index, ctx).logins).toEqual([]);
+});
+
+test("a login without a website shows its title", () => {
+  const r = searchAll("notes", { secrets: [], logins: [{ id: "x", title: "Notes app", host: "", username: "me" }] }, ctx);
+  expect(r.logins.map((h) => [h.title, h.ranges])).toEqual([["Notes app", [[0, 5]]]]);
+});
