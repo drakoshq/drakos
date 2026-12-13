@@ -65,21 +65,48 @@ export interface EnvPreview {
   errors: { line: number; message: string }[];
 }
 
+/** How a website matches a page for autofill: its registrable domain, or the exact host. */
+export type MatchRule = "domain" | "host";
+
+export interface LoginUrl {
+  url: string;
+  rule: MatchRule;
+}
+
+/** A login in a list: never its password or one-time-code key. */
 export interface LoginSummary {
   id: string;
   title: string;
   username: string;
+  /** The first website's host ("" when it has none). */
+  host: string;
   tile: string;
   favorite: boolean;
   weak: boolean;
-  folder: string;
+  folder: string | null;
+}
+
+export interface LoginOtp {
+  code: string;
+  period: number;
+  secondsLeft: number;
+}
+
+/** One stored password, newest first. */
+export interface PasswordVersion {
+  index: number;
+  at: string;
+  by: Actor;
+  current: boolean;
 }
 
 export interface LoginDetail extends LoginSummary {
-  host: string;
-  otp: { code: string; period: number } | null;
+  urls: LoginUrl[];
+  hasPassword: boolean;
+  otp: LoginOtp | null;
   notes: string;
   updatedAt: string;
+  history: PasswordVersion[];
 }
 
 export interface LoginsView {
@@ -87,6 +114,30 @@ export interface LoginsView {
   counts: { all: number; favorites: number; weak: number };
   folders: { name: string; count: number }[];
 }
+
+/** What a save does to the one-time code. The key is never read back. */
+export type TotpInput = { kind: "keep" } | { kind: "remove" } | { kind: "set"; key: string };
+
+/** A login as the add and edit dialogs send it. `password: null` keeps the current one. */
+export interface LoginInput {
+  title: string;
+  urls: LoginUrl[];
+  username: string;
+  password: string | null;
+  totp: TotpInput;
+  notes: string;
+  folder: string | null;
+}
+
+export interface PasswordOptions {
+  length: number;
+  lowercase: boolean;
+  uppercase: boolean;
+  digits: boolean;
+  symbols: boolean;
+}
+
+export type LoginField = "username" | "password" | "otp";
 
 export type TaskStatus = "needs-you" | "running" | "done" | "denied";
 
@@ -213,6 +264,26 @@ export interface Backend {
 
   logins(): Promise<LoginsView>;
   login(id: string): Promise<LoginDetail>;
+  /** The only way a login's password reaches the screen. */
+  revealLogin(id: string): Promise<string>;
+  loginOtp(id: string): Promise<LoginOtp>;
+  /** Copied by the app: kept out of clipboard history, cleared on schedule. */
+  copyLogin(id: string, field: LoginField): Promise<{ clearsInSeconds: number }>;
+  /** Returns the new login's id. */
+  createLogin(input: LoginInput): Promise<string>;
+  /** A new password is kept in history with the old ones. */
+  updateLogin(id: string, input: LoginInput): Promise<void>;
+  deleteLogin(id: string): Promise<void>;
+  setLoginFavorite(id: string, favorite: boolean): Promise<void>;
+  /** Appends a copy of an old password; history is never rewritten. */
+  restoreLoginPassword(id: string, index: number): Promise<void>;
+  /** Opens the login's `index`th website in the browser. */
+  openLoginUrl(id: string, index: number): Promise<void>;
+  generatePassword(options: PasswordOptions): Promise<string>;
+  createLoginFolder(name: string): Promise<void>;
+  renameLoginFolder(name: string, to: string): Promise<void>;
+  /** Its logins stay, in no folder. */
+  deleteLoginFolder(name: string): Promise<void>;
 
   tasks(): Promise<TaskList>;
   task(id: string): Promise<TaskDetail>;

@@ -10,7 +10,13 @@ import {
   type EnvPreview,
   type HistoryEntry,
   type LoginDetail,
+  type LoginField,
+  type LoginInput,
+  type LoginOtp,
+  type LoginSummary,
+  type LoginUrl,
   type LoginsView,
+  type PasswordOptions,
   type Profile,
   type ProjectNode,
   type Saved,
@@ -117,6 +123,71 @@ function findNode(nodes: ProjectNode[], path: string[]): ProjectNode | undefined
   return found;
 }
 
+// ---- Logins: the vault's rules (drakos-core `model/logins.rs`), in short ----
+
+const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
+
+/** `github.com/login` → `https://github.com/login`, or the vault's error. */
+export function normalizeUrl(raw: string): string {
+  const bad = () => new Error("Use a web address like github.com");
+  const t = raw.trim();
+  if (t.length > 2048 || !/^[\x21-\x7e]+$/.test(t)) throw bad();
+  let scheme = "https";
+  let rest = t;
+  const sep = t.indexOf("://");
+  if (sep >= 0) {
+    scheme = t.slice(0, sep).toLowerCase();
+    rest = t.slice(sep + 3);
+  } else if (/^[^:/?#]*:(?!\d)/.test(t)) {
+    throw bad();
+  }
+  if (scheme !== "https" && scheme !== "http") throw bad();
+  const end = rest.search(/[/?#]/);
+  const auth = end < 0 ? rest : rest.slice(0, end);
+  const tail = end < 0 ? "" : rest.slice(end);
+  if (/[@[\]]/.test(auth)) throw bad();
+  const [rawHost = "", port] = auth.split(":") as [string, string | undefined];
+  if (port !== undefined && (!/^\d+$/.test(port) || +port < 1 || +port > 65535)) throw bad();
+  const host = rawHost.replace(/\.$/, "").toLowerCase();
+  if (!host || host.length > 253 || !host.split(".").every((l) => LABEL.test(l))) throw bad();
+  return `${scheme}://${host}${port !== undefined ? `:${+port}` : ""}${tail}`;
+}
+
+const hostOf = (url: string) => url.replace(/^[a-z]+:\/\//, "").split(/[/?#:]/)[0] ?? "";
+
+/** The fake's stand-in for zxcvbn, with the login's own words counting against it. */
+function fakeScore(password: string, inputs: string[]): number {
+  const lower = password.toLowerCase();
+  if (inputs.some((i) => i && lower.includes(i.toLowerCase()))) return 0;
+  if (password.length >= 16) return 4;
+  return password.length >= 12 ? 3 : 1;
+}
+
+function checkTotp(key: string): { code: string; period: number } {
+  const k = key.trim();
+  const link = /^otpauth:\/\/totp\/[^?]*\?(.*)$/i.exec(k);
+  const secret = link ? (new URLSearchParams(link[1]).get("secret") ?? "") : k;
+  const clean = secret.replace(/[\s-]/g, "").toUpperCase().replace(/=+$/, "");
+  if (!/^[A-Z2-7]{16,}$/.test(clean)) throw new Error("Use the setup key or an otpauth:// link");
+  return { code: "135790", period: 30 };
+}
+
+const CHARSETS = {
+  lowercase: "abcdefghijklmnopqrstuvwxyz",
+  uppercase: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  digits: "0123456789",
+  symbols: "!#$%&()*+,-./:;<=>?@[]^_{|}~",
+} as const;
+
+function randomBelow(n: number): number {
+  const zone = 2 ** 32 - (2 ** 32 % n);
+  const buf = new Uint32Array(1);
+  for (;;) {
+    crypto.getRandomValues(buf);
+    if (buf[0]! < zone) return buf[0]! % n;
+  }
+}
+
 function checkProjectName(name: string): string {
   const n = name.trim();
   if (!n || n.length > 64 || n.includes("/")) throw new Error("Use 1–64 characters, no /");
@@ -129,6 +200,8 @@ export class FakeBackend implements Backend {
   private readonly now: Date;
   private secretsByPath = clone(fx.SECRETS);
   private logins_ = clone(fx.LOGINS);
+  private loginFolders = [...fx.LOGIN_FOLDERS];
+  private loginSeq = 0;
   private tasks_ = clone(fx.TASKS);
   private taskCounts = { ...fx.TASK_COUNTS };
   private settings_ = clone(fx.SETTINGS);
@@ -417,22 +490,176 @@ export class FakeBackend implements Backend {
       secrets: Object.entries(this.secretsByPath).flatMap(([path, rows]) =>
         rows.map((r) => ({ name: r.name, path: path.split("/"), set: { ...r.set } })),
       ),
-      logins: this.logins_.map((l) => ({ id: l.id, title: l.title, host: l.host, username: l.username })),
+      logins: this.logins_.map((l) => ({ id: l.id, title: l.title, host: hostOf(l.urls[0]?.url ?? ""), username: l.username })),
     };
   }
 
+  private summary(l: fx.FakeLogin): LoginSummary {
+    const host = hostOf(l.urls[0]?.url ?? "");
+    const pw = l.passwords[l.passwords.length - 1];
+    const weak = !!pw && fakeScore(pw.value, [l.title, l.username, host]) < 3;
+    const tile = ([...l.title].find((c) => /[\p{L}\p{N}]/u.test(c)) ?? "?").toUpperCase();
+    return { id: l.id, title: l.title, username: l.username, host, tile, favorite: l.favorite, weak, folder: l.folder };
+  }
+
+  private findLogin(id: string): fx.FakeLogin {
+    const l = this.logins_.find((x) => x.id === id);
+    if (!l) throw new Error("Not found");
+    return l;
+  }
+
   async logins(): Promise<LoginsView> {
+    const logins = this.logins_
+      .map((l) => this.summary(l))
+      .sort((a, b) => a.title.toLowerCase().localeCompare(b.title.toLowerCase()) || a.id.localeCompare(b.id));
     return {
-      logins: this.logins_.map(({ id, title, username, tile, favorite, weak, folder }) => ({ id, title, username, tile, favorite, weak, folder })),
-      counts: { ...fx.LOGIN_COUNTS },
-      folders: clone(fx.LOGIN_FOLDERS),
+      logins,
+      counts: { all: logins.length, favorites: logins.filter((l) => l.favorite).length, weak: logins.filter((l) => l.weak).length },
+      folders: this.loginFolders
+        .map((name) => ({ name, count: this.logins_.filter((l) => l.folder === name).length }))
+        .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
     };
   }
 
   async login(id: string): Promise<LoginDetail> {
-    const l = this.logins_.find((x) => x.id === id);
-    if (!l) throw new Error("No such login");
-    return clone(l);
+    const l = this.findLogin(id);
+    const last = l.passwords.length - 1;
+    return {
+      ...this.summary(l),
+      urls: clone(l.urls),
+      hasPassword: last >= 0,
+      otp: l.otp && (await this.loginOtp(id)),
+      notes: l.notes,
+      updatedAt: l.updatedAt,
+      history: l.passwords.map((p, index) => ({ index, at: p.at, by: p.by, current: index === last })).reverse(),
+    };
+  }
+
+  async revealLogin(id: string) {
+    const pw = this.findLogin(id).passwords.at(-1);
+    if (!pw) throw new Error("Not found");
+    return pw.value;
+  }
+
+  async loginOtp(id: string): Promise<LoginOtp> {
+    const otp = this.findLogin(id).otp;
+    if (!otp) throw new Error("Not found");
+    const now = Math.floor(Date.now() / 1000);
+    return { code: otp.code, period: otp.period, secondsLeft: otp.period - (now % otp.period) };
+  }
+
+  async copyLogin(id: string, field: LoginField) {
+    const l = this.findLogin(id);
+    if (field === "password" && !l.passwords.length) throw new Error("Not found");
+    if (field === "otp" && !l.otp) throw new Error("Not found");
+    if (field === "username" && !l.username) throw new Error("No value");
+    const g = globalThis as unknown as { __drakosCopied?: string[] };
+    (g.__drakosCopied ??= []).push(`${id}:${field}`);
+    return { clearsInSeconds: this.settings_.clipboardClearSeconds };
+  }
+
+  /** The vault's checks, in its order; returns the clean fields. */
+  private checkLogin(i: LoginInput) {
+    const urls: LoginUrl[] = i.urls.filter((u) => u.url.trim()).map((u) => ({ url: normalizeUrl(u.url), rule: u.rule }));
+    if (urls.length > 16) throw new Error("Up to 16 websites");
+    const title = i.title.trim() || hostOf(urls[0]?.url ?? "");
+    if (!title || [...title].length > 64) throw new Error("Use 1–64 characters");
+    if ([...i.username].length > 256) throw new Error("Username too long");
+    if ([...i.notes].length > 10_000) throw new Error("Notes too long");
+    if (i.password && i.password.length > 65_536) throw new Error("Value too long");
+    const folder = i.folder?.trim() || null;
+    if (folder && !this.loginFolders.includes(folder)) throw new Error("Not found");
+    const otp = i.totp.kind === "set" ? checkTotp(i.totp.key) : undefined;
+    return { title, urls, username: i.username.trim(), password: i.password || null, notes: i.notes, folder, otp };
+  }
+
+  async createLogin(i: LoginInput) {
+    const c = this.checkLogin(i);
+    const at = this.now.toISOString();
+    const id = `login-${++this.loginSeq}`;
+    this.logins_.push({
+      id,
+      title: c.title,
+      username: c.username,
+      urls: c.urls,
+      passwords: c.password ? [{ value: c.password, at, by: "You" }] : [],
+      otp: c.otp ?? null,
+      notes: c.notes,
+      folder: c.folder,
+      favorite: false,
+      updatedAt: at,
+    });
+    return id;
+  }
+
+  async updateLogin(id: string, i: LoginInput) {
+    const l = this.findLogin(id);
+    const c = this.checkLogin(i);
+    const at = this.now.toISOString();
+    Object.assign(l, { title: c.title, username: c.username, urls: c.urls, notes: c.notes, folder: c.folder, updatedAt: at });
+    if (i.totp.kind === "remove") l.otp = null;
+    if (c.otp) l.otp = c.otp;
+    if (c.password && c.password !== l.passwords.at(-1)?.value) l.passwords.push({ value: c.password, at, by: "You" });
+  }
+
+  async deleteLogin(id: string) {
+    this.findLogin(id);
+    this.logins_ = this.logins_.filter((l) => l.id !== id);
+  }
+
+  async setLoginFavorite(id: string, favorite: boolean) {
+    this.findLogin(id).favorite = favorite;
+  }
+
+  async restoreLoginPassword(id: string, index: number) {
+    const l = this.findLogin(id);
+    const old = l.passwords[index];
+    if (!old) throw new Error("Not found");
+    const at = this.now.toISOString();
+    l.passwords.push({ value: old.value, at, by: "You" });
+    l.updatedAt = at;
+  }
+
+  async openLoginUrl(id: string, index: number) {
+    const url = this.findLogin(id).urls[index];
+    if (!url) throw new Error("Not found");
+    const g = globalThis as unknown as { __drakosOpened?: string[] };
+    (g.__drakosOpened ??= []).push(url.url);
+  }
+
+  async generatePassword(o: PasswordOptions) {
+    if (!Number.isInteger(o.length) || o.length < 8 || o.length > 128) throw new Error("Use 8–128 characters");
+    const sets = (Object.keys(CHARSETS) as (keyof typeof CHARSETS)[]).filter((k) => o[k]).map((k) => CHARSETS[k]);
+    if (!sets.length) throw new Error("Pick at least one kind of character");
+    const all = sets.join("");
+    const out = sets.map((s) => s[randomBelow(s.length)]!);
+    while (out.length < o.length) out.push(all[randomBelow(all.length)]!);
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = randomBelow(i + 1);
+      [out[i], out[j]] = [out[j]!, out[i]!];
+    }
+    return out.join("");
+  }
+
+  async createLoginFolder(name: string) {
+    const n = checkProjectName(name);
+    if (this.loginFolders.some((f) => f.toLowerCase() === n.toLowerCase())) throw new Error("Name taken");
+    this.loginFolders.push(n);
+  }
+
+  async renameLoginFolder(name: string, to: string) {
+    const n = checkProjectName(to);
+    const i = this.loginFolders.indexOf(name);
+    if (i < 0) throw new Error("Not found");
+    if (this.loginFolders.some((f, j) => j !== i && f.toLowerCase() === n.toLowerCase())) throw new Error("Name taken");
+    this.loginFolders[i] = n;
+    for (const l of this.logins_) if (l.folder === name) l.folder = n;
+  }
+
+  async deleteLoginFolder(name: string) {
+    if (!this.loginFolders.includes(name)) throw new Error("Not found");
+    this.loginFolders = this.loginFolders.filter((f) => f !== name);
+    for (const l of this.logins_) if (l.folder === name) l.folder = null;
   }
 
   async tasks(): Promise<TaskList> {

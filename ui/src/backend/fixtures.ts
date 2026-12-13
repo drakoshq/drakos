@@ -1,7 +1,7 @@
 // Sample data for step 0. Neutral names only: this file is public.
 // Timestamps are relative to FAKE_NOW so the labels match the mockups.
 
-import type { AgentsView, EnvSet, HistoryEntry, LoginDetail, ProjectNode, SecretRow, Settings, TaskDetail } from "./types";
+import type { Actor, AgentsView, EnvSet, HistoryEntry, LoginUrl, ProjectNode, SecretRow, Settings, TaskDetail } from "./types";
 
 export const FAKE_NOW = "2026-12-07T12:00:00Z";
 
@@ -70,38 +70,51 @@ export const HISTORY: Record<string, HistoryEntry[]> = {
 
 export const LAST_USED: Record<string, string> = { "acme/api:RESEND_API_KEY": "2026-12-07T10:00:00Z" };
 
-const login = (id: string, title: string, username: string, extra: Partial<LoginDetail> = {}): LoginDetail => ({
+/** A login as the fake keeps it: the passwords and the code stay inside the fake. */
+export interface FakeLogin {
+  id: string;
+  title: string;
+  username: string;
+  urls: LoginUrl[];
+  /** Every password it has had, newest last. */
+  passwords: { value: string; at: string; by: Actor }[];
+  otp: { code: string; period: number } | null;
+  notes: string;
+  folder: string | null;
+  favorite: boolean;
+  updatedAt: string;
+}
+
+const login = (id: string, title: string, username: string, extra: Partial<FakeLogin> = {}): FakeLogin => ({
   id,
   title,
   username,
-  tile: title[0]!.toUpperCase(),
-  favorite: false,
-  weak: false,
-  folder: "Personal",
-  host: `${id}.com`,
+  urls: [{ url: `https://${id}.com`, rule: "domain" }],
+  passwords: [{ value: `harbor-quartz-lantern-${id.length}`, at: "2026-11-12T10:00:00Z", by: "You" }],
   otp: null,
   notes: "",
+  folder: "Personal",
+  favorite: false,
   updatedAt: "2026-11-12T10:00:00Z",
   ...extra,
 });
 
-export const LOGINS: LoginDetail[] = [
+export const LOGINS: FakeLogin[] = [
   login("github", "GitHub", "devuser", { favorite: true, otp: { code: "482913", period: 30 }, notes: "Recovery codes in Emergency Kit" }),
   login("google", "Google", "dev@example.com"),
   login("cloudflare", "Cloudflare", "dev@example.com", { folder: "Work" }),
   login("resend", "Resend", "dev@example.com", { folder: "Work" }),
   login("vercel", "Vercel", "devuser", { folder: "Work" }),
-  login("oldforum", "Old forum", "devuser2019", { weak: true, folder: "Archive", host: "forum.example.com" }),
+  login("oldforum", "Old forum", "devuser2019", {
+    folder: "Archive",
+    urls: [{ url: "https://forum.example.com", rule: "host" }],
+    passwords: [{ value: "forum2019", at: "2019-03-02T10:00:00Z", by: "You" }],
+  }),
   login("stripe", "Stripe", "dev@example.com", { folder: "Work" }),
   login("discord", "Discord", "devuser"),
 ];
 
-export const LOGIN_COUNTS = { all: 82, favorites: 6, weak: 3 };
-export const LOGIN_FOLDERS = [
-  { name: "Personal", count: 41 },
-  { name: "Work", count: 23 },
-  { name: "Archive", count: 18 },
-];
+export const LOGIN_FOLDERS = ["Personal", "Work", "Archive"];
 
 const task = (t: Omit<TaskDetail, "agentName" | "quote" | "steps" | "approval" | "decision"> & Partial<TaskDetail>): TaskDetail => ({
   agentName: t.by === "Codex" ? "Codex" : t.by === "Extension" ? "Extension" : "Claude Code",
