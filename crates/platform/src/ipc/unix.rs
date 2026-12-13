@@ -96,3 +96,33 @@ pub(crate) async fn connect(addr: &Addr) -> Result<UnixStream, ConnectError> {
             _ => ConnectError::Io(e),
         })
 }
+
+// ---- Who connected ---------------------------------------------------------
+
+/// The process on the other end of the socket, as the kernel reports it.
+pub(crate) fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    let pid = stream.peer_cred().ok()?.pid()?;
+    u32::try_from(pid).ok().filter(|&p| p != 0)
+}
+
+/// The full path of a process's executable. Linux only for now: macOS needs
+/// `proc_pidpath`, which arrives with the macOS hardware check.
+pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    } else {
+        None
+    }
+}
+
+/// The process that started `pid` (Linux: field 4 of `/proc/<pid>/stat`).
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name is in parentheses and may contain spaces.
+    let after = &stat[stat.rfind(')')? + 1..];
+    let ppid: u32 = after.split_whitespace().nth(1)?.parse().ok()?;
+    (ppid != 0 && ppid != pid).then_some(ppid)
+}

@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use drakos_core::ipc::{ClientKind, ErrorCode, Request, Response};
-use drakos_platform::ipc::Handler;
+use drakos_core::ipc::{ErrorCode, Request, Response};
+use drakos_platform::ipc::{Handler, Peer};
 
 use crate::vault::VaultSession;
 
@@ -13,7 +13,7 @@ pub struct AppIpc {
 }
 
 impl Handler for AppIpc {
-    fn handle(&self, _client: ClientKind, req: Request) -> Response {
+    fn handle(&self, _peer: &Peer, req: Request) -> Response {
         match req {
             // A status probe isn't activity: polling it mustn't keep the vault open.
             Request::Status {} => Response::Status {
@@ -38,9 +38,19 @@ impl Handler for AppIpc {
 mod tests {
     use super::*;
     use drakos_core::crypto::KdfParams;
+    use drakos_core::ipc::ClientKind;
     use drakos_core::ipc::VaultState;
     use drakos_platform::keychain::MemoryKeyStore;
     use std::time::Instant;
+
+    fn cli() -> Peer {
+        Peer {
+            kind: ClientKind::Cli,
+            pid: None,
+            exe: None,
+            program: None,
+        }
+    }
 
     fn ipc() -> (tempfile::TempDir, AppIpc) {
         let dir = tempfile::tempdir().unwrap();
@@ -58,7 +68,7 @@ mod tests {
     }
 
     fn status(ipc: &AppIpc) -> VaultState {
-        match ipc.handle(ClientKind::Cli, Request::Status {}) {
+        match ipc.handle(&cli(), Request::Status {}) {
             Response::Status { vault, app_version } => {
                 assert_eq!(app_version, drakos_core::VERSION);
                 vault
@@ -90,7 +100,7 @@ mod tests {
             protocol: 1,
         };
         assert_eq!(
-            ipc.handle(ClientKind::Cli, hello),
+            ipc.handle(&cli(), hello),
             Response::Error {
                 code: ErrorCode::BadRequest
             }

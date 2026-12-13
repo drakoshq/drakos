@@ -127,3 +127,43 @@ async fn refuses_insecure_socket_dir() {
         Err(ConnectError::ForeignServer)
     ));
 }
+
+/// The app learns who connected from the OS, not from what the client says.
+#[tokio::test]
+async fn the_server_sees_the_clients_process() {
+    use drakos_platform::ipc::{Handler, Peer};
+    use std::sync::Mutex;
+    struct Record(Mutex<Option<Peer>>);
+    impl Handler for Record {
+        fn handle(&self, peer: &Peer, _req: Request) -> Response {
+            *self.0.lock().unwrap() = Some(peer.clone());
+            Response::Error {
+                code: ErrorCode::BadRequest,
+            }
+        }
+    }
+    let endpoint = Endpoint::for_test("peer_identity").unwrap();
+    let seen = Arc::new(Record(Mutex::new(None)));
+    let served = endpoint.clone();
+    let handler = seen.clone();
+    tokio::spawn(async move { serve(served, handler).await });
+    let mut client = None;
+    for _ in 0..100 {
+        if let Ok(c) = connect(&endpoint, ClientKind::Mcp).await {
+            client = Some(c);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    client.unwrap().request(Request::Status {}).await.unwrap();
+    let peer = seen.0.lock().unwrap().clone().unwrap();
+    assert_eq!(peer.kind, ClientKind::Mcp);
+    assert_eq!(peer.pid, Some(std::process::id()));
+    if cfg!(any(windows, target_os = "linux")) {
+        let me = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let exe = std::fs::canonicalize(peer.exe.clone().unwrap()).unwrap();
+        assert_eq!(exe, me);
+        // Whatever started this test binary (cargo, or a shell above it).
+        assert!(peer.program.is_some());
+    }
+}

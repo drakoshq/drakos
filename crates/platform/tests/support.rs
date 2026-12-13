@@ -8,7 +8,7 @@ use drakos_platform::ipc::{Endpoint, Handler, connect, serve};
 pub struct StatusHandler;
 
 impl Handler for StatusHandler {
-    fn handle(&self, _client: ClientKind, req: Request) -> Response {
+    fn handle(&self, _peer: &drakos_platform::ipc::Peer, req: Request) -> Response {
         match req {
             Request::Status {} => Response::Status {
                 app_version: "test".into(),

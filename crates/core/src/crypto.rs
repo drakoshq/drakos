@@ -469,12 +469,14 @@ pub fn seal_to_with(
 ) -> Result<Vec<u8>, CryptoError> {
     let eph = Key32::random_with(rng);
     let eph_pk = public_key(&eph);
-    let shared = x25519_dalek::StaticSecret::from(eph.0)
-        .diffie_hellman(&x25519_dalek::PublicKey::from(*pk));
+    let shared =
+        x25519_dalek::StaticSecret::from(eph.0).diffie_hellman(&x25519_dalek::PublicKey::from(*pk));
     let key = box_key(&shared, vault_id, &eph_pk, pk)?;
     let mut out = Vec::with_capacity(PK + NONCE + plaintext.len() + TAG);
     out.extend_from_slice(&eph_pk);
-    out.extend(seal_with(rng, &key, vault_id, entry_id, 0, purpose, plaintext));
+    out.extend(seal_with(
+        rng, &key, vault_id, entry_id, 0, purpose, plaintext,
+    ));
     Ok(out)
 }
 

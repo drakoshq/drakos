@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use drakos_cli::status::{render, run};
-use drakos_core::ipc::{ClientKind, Request, Response, VaultState};
+use drakos_core::ipc::{Request, Response, VaultState};
 use drakos_platform::ipc::{ConnectError, Endpoint, Handler, serve};
 
 #[test]
@@ -70,7 +70,7 @@ fn renders_anything_else() {
 
 struct Fixed;
 impl Handler for Fixed {
-    fn handle(&self, _c: ClientKind, _r: Request) -> Response {
+    fn handle(&self, _p: &drakos_platform::ipc::Peer, _r: Request) -> Response {
         Response::Status {
             app_version: "0.0.1".into(),
             vault: VaultState::None,

@@ -6,9 +6,21 @@ use drakos_core::vault::{Actor, Env};
 
 #[test]
 fn names() {
-    assert_eq!(agent::name("STRIPE_SECRET_KEY").unwrap(), "STRIPE_SECRET_KEY");
+    assert_eq!(
+        agent::name("STRIPE_SECRET_KEY").unwrap(),
+        "STRIPE_SECRET_KEY"
+    );
     assert_eq!(agent::name(" A1 ").unwrap(), "A1");
-    for bad in ["", "stripe", "1KEY", "_KEY", "KEY-1", "KEY 1", "KÉY", &"A".repeat(129)] {
+    for bad in [
+        "",
+        "stripe",
+        "1KEY",
+        "_KEY",
+        "KEY-1",
+        "KEY 1",
+        "KÉY",
+        &"A".repeat(129),
+    ] {
         assert_eq!(agent::name(bad), Err(InputError::BadName), "{bad}");
     }
 }
@@ -36,7 +48,11 @@ fn projects() {
 fn values() {
     assert!(agent::value("x").is_ok());
     assert!(agent::value(&"x".repeat(agent::MAX_VALUE)).is_ok());
-    for bad in [String::new(), "x".repeat(agent::MAX_VALUE + 1), "a\0b".into()] {
+    for bad in [
+        String::new(),
+        "x".repeat(agent::MAX_VALUE + 1),
+        "a\0b".into(),
+    ] {
         assert_eq!(agent::value(&bad), Err(InputError::BadValue));
     }
 }
@@ -44,23 +60,47 @@ fn values() {
 #[test]
 fn sites() {
     assert_eq!(agent::site("stripe.com").unwrap(), "stripe.com");
-    assert_eq!(agent::site("Dashboard.Stripe.com").unwrap(), "dashboard.stripe.com");
+    assert_eq!(
+        agent::site("Dashboard.Stripe.com").unwrap(),
+        "dashboard.stripe.com"
+    );
     assert_eq!(
         agent::site("https://dashboard.stripe.com/apikeys?x=1").unwrap(),
         "dashboard.stripe.com"
     );
     assert_eq!(agent::site("http://localhost:3000/").unwrap(), "localhost");
-    for bad in ["", "https://", "stripe com", "-a.com", "a..com", "a.com:x", "ünï.com", &format!("{}.com", "a".repeat(64))] {
+    for bad in [
+        "",
+        "https://",
+        "stripe com",
+        "-a.com",
+        "a..com",
+        "a.com:x",
+        "ünï.com",
+        &format!("{}.com", "a".repeat(64)),
+    ] {
         assert_eq!(agent::site(bad), Err(InputError::BadSite), "{bad}");
     }
 }
 
 #[test]
 fn notes_lose_control_characters() {
-    assert_eq!(agent::note(" Get me a key.\n\tThanks \u{1b}[31m").unwrap(), "Get me a key. Thanks [31m");
+    assert_eq!(
+        agent::note(" Get me a key.\n\tThanks \u{1b}[31m").unwrap(),
+        "Get me a key. Thanks [31m"
+    );
     assert_eq!(agent::note("").unwrap(), "");
-    assert_eq!(agent::note(&"é".repeat(agent::MAX_NOTE)).unwrap().chars().count(), agent::MAX_NOTE);
-    assert_eq!(agent::note(&"é".repeat(agent::MAX_NOTE + 1)), Err(InputError::BadNote));
+    assert_eq!(
+        agent::note(&"é".repeat(agent::MAX_NOTE))
+            .unwrap()
+            .chars()
+            .count(),
+        agent::MAX_NOTE
+    );
+    assert_eq!(
+        agent::note(&"é".repeat(agent::MAX_NOTE + 1)),
+        Err(InputError::BadNote)
+    );
 }
 
 #[test]
@@ -78,11 +118,20 @@ fn request_names() {
 fn commands_and_task_ids() {
     assert!(agent::command("npm test").is_ok());
     assert_eq!(agent::command(""), Err(InputError::BadCommand));
-    assert_eq!(agent::command(&"x".repeat(4097)), Err(InputError::BadCommand));
+    assert_eq!(
+        agent::command(&"x".repeat(4097)),
+        Err(InputError::BadCommand)
+    );
     let id = "00112233445566778899aabbccddeeff";
     assert_eq!(agent::task_id(id).unwrap()[1], 0x11);
     assert_eq!(agent::task_hex(&agent::task_id(id).unwrap()), id);
-    for bad in ["", "0011", &id.to_uppercase()[..31], &format!("{id}0"), "zz112233445566778899aabbccddeeff"] {
+    for bad in [
+        "",
+        "0011",
+        &id.to_uppercase()[..31],
+        &format!("{id}0"),
+        "zz112233445566778899aabbccddeeff",
+    ] {
         assert_eq!(agent::task_id(bad), Err(InputError::BadTask), "{bad}");
     }
 }

@@ -149,7 +149,11 @@ pub fn command(s: &str) -> Result<(), InputError> {
 
 /// A task id: 32 lower-case hex characters.
 pub fn task_id(s: &str) -> Result<[u8; 16], InputError> {
-    if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if s.len() != 32
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return Err(InputError::BadTask);
     }
     let mut out = [0u8; 16];

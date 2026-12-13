@@ -17,7 +17,7 @@ use tokio::net::windows::named_pipe::{
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_PIPE_BUSY, HANDLE, LocalFree,
+    ERROR_PIPE_BUSY, FILETIME, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -27,9 +27,13 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
-use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
 use super::{ConnectError, ServeError};
@@ -268,6 +272,82 @@ where
         }
         let next = create_instance(addr, &sid, false)?;
         on_conn(std::mem::replace(&mut server, next));
+    }
+}
+
+// ---- Who connected ---------------------------------------------------------
+
+/// The process on the other end of a server pipe, as the kernel reports it.
+pub(crate) fn peer_pid(server: &NamedPipeServer) -> Option<u32> {
+    let mut pid = 0u32;
+    // SAFETY: the server handle is valid for the lifetime of `server`.
+    let ok = unsafe { GetNamedPipeClientProcessId(server.as_raw_handle(), &mut pid) };
+    (ok != 0 && pid != 0).then_some(pid)
+}
+
+fn open_query(pid: u32) -> Option<OwnedHandle> {
+    // SAFETY: plain query-only open of another process by id.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    (!process.is_null()).then(|| OwnedHandle(process))
+}
+
+/// The full path of a process's executable.
+pub(crate) fn process_exe(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let process = open_query(pid)?;
+    let mut buf = vec![0u16; 32_768];
+    let mut len = buf.len() as u32;
+    // SAFETY: buf holds `len` UTF-16 units; the call writes at most that many.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+    };
+    if ok == 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(std::ffi::OsString::from_wide(&buf).into())
+}
+
+fn created_at(pid: u32) -> Option<u64> {
+    let process = open_query(pid)?;
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: process has query rights; the four outputs live across the call.
+    let ok =
+        unsafe { GetProcessTimes(process.0, &mut created, &mut exited, &mut kernel, &mut user) };
+    (ok != 0).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+/// The process that started `pid`. A parent id can be reused after the parent
+/// exits, so a "parent" that started after its child is no parent.
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    // SAFETY: a process snapshot; the handle is closed by OwnedHandle.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+        return None;
+    }
+    let snap = OwnedHandle(snap);
+    // SAFETY: PROCESSENTRY32W is plain data; all zeroes is a valid start.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: snap is a valid snapshot and entry.dwSize is set.
+    let mut more = unsafe { Process32FirstW(snap.0, &mut entry) } != 0;
+    let mut parent = None;
+    while more {
+        if entry.th32ProcessID == pid {
+            parent = Some(entry.th32ParentProcessID);
+            break;
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snap.0, &mut entry) } != 0;
+    }
+    let parent = parent.filter(|&p| p != 0 && p != pid)?;
+    match (created_at(parent), created_at(pid)) {
+        (Some(p), Some(c)) if p <= c => Some(parent),
+        _ => None,
     }
 }
 
