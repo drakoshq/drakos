@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-logins"
+description = "Enables the logins command without any pre-configured scope."
+commands.allow = ["logins"]
+
+[[permission]]
+identifier = "deny-logins"
+description = "Denies the logins command without any pre-configured scope."
+commands.deny = ["logins"]
