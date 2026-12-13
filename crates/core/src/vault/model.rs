@@ -14,6 +14,14 @@ use zeroize::Zeroizing;
 use super::dotenv::{self, LineError, MAX_VALUE};
 use super::store::{Change, Header, RowId, Store, Unlocked, VaultError};
 use crate::crypto::{self, KdfParams, SecretKey};
+use crate::totp::TotpError;
+
+mod logins;
+pub use logins::{
+    FolderCount, LoginCounts, LoginDetail, LoginInput, LoginSummary, LoginUrl, LoginsView,
+    MAX_URLS, MatchRule, OtpView, PasswordVersion, STRONG_SCORE, Scorer, SearchLogin, TotpChange,
+};
+use logins::{FolderRec, LoginRec};
 
 pub const DEFAULT_VAULT_NAME: &str = "My vault";
 pub const AUTO_LOCK_MINUTES: [u32; 5] = [1, 5, 15, 30, 60];
@@ -60,6 +68,18 @@ pub enum ModelError {
     BadUsername,
     #[error("Use a PNG, JPEG or WebP under 64 KB")]
     BadPicture,
+    #[error("Use 1–64 characters")]
+    BadTitle,
+    #[error("Use a web address like github.com")]
+    BadUrl,
+    #[error("Up to 16 websites")]
+    TooManyUrls,
+    #[error("Username too long")]
+    UsernameTooLong,
+    #[error("Notes too long")]
+    NotesTooLong,
+    #[error(transparent)]
+    BadTotp(#[from] TotpError),
 }
 
 // ---- Shared vocabulary --------------------------------------------------
@@ -404,6 +424,8 @@ enum Record {
     Project(ProjectRec),
     Secret(SecretRec),
     Profile(Profile),
+    Login(LoginRec),
+    LoginFolder(FolderRec),
     /// A kind from a newer Drakos: kept in the file, not touched.
     #[serde(other)]
     Unknown,
@@ -417,6 +439,8 @@ enum RecordRef<'a> {
     Project(&'a ProjectRec),
     Secret(&'a SecretRec),
     Profile(&'a Profile),
+    Login(&'a LoginRec),
+    LoginFolder(&'a FolderRec),
 }
 
 fn put(id: RowId, rec: RecordRef<'_>) -> Result<Change, ModelError> {
@@ -537,6 +561,8 @@ pub struct Vault {
     extra_profiles: Vec<RowId>,
     projects: Vec<ProjectRec>,
     secrets: Vec<SecretRec>,
+    logins: Vec<LoginRec>,
+    folders: Vec<FolderRec>,
 }
 
 impl fmt::Debug for Vault {
@@ -588,6 +614,8 @@ impl Vault {
             extra_profiles: Vec::new(),
             projects: Vec::new(),
             secrets: Vec::new(),
+            logins: Vec::new(),
+            folders: Vec::new(),
         };
         Ok((vault, sk))
     }
@@ -597,12 +625,15 @@ impl Vault {
         let (mut meta, mut settings) = (None, None);
         let (mut projects, mut secrets) = (Vec::new(), Vec::new());
         let (mut profile, mut extra_profiles) = (None, Vec::new());
+        let (mut logins, mut folders) = (Vec::new(), Vec::new());
         for (id, _, plain) in store.read_all(&unlocked)? {
             match serde_json::from_slice::<Record>(&plain).map_err(|_| VaultError::Corrupt)? {
                 Record::Meta(m) if meta.is_none() => meta = Some((id, m)),
                 Record::Settings(s) if settings.is_none() => settings = Some((id, s)),
                 Record::Project(p) if p.id == id => projects.push(p),
                 Record::Secret(s) if s.id == id => secrets.push(s),
+                Record::Login(l) if l.id == id => logins.push(l),
+                Record::LoginFolder(f) if f.id == id => folders.push(f),
                 // A spare profile is cosmetic: never a reason to refuse the vault.
                 Record::Profile(p) if profile.is_none() => profile = Some((id, p)),
                 Record::Profile(_) => extra_profiles.push(id),
@@ -622,6 +653,8 @@ impl Vault {
             extra_profiles,
             projects,
             secrets,
+            logins,
+            folders,
         })
     }
 

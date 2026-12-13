@@ -6,8 +6,10 @@ pub mod model;
 pub mod store;
 
 pub use model::{
-    Actor, Env, EnvCounts, EnvPreview, EnvSet, HistoryEntry, Inherited, Kind, MAX_PICTURE_BYTES,
-    ModelError, PreviewEntry, PreviewStatus, Profile, ProjectNode, SearchSecret, SecretDetail,
-    SecretRow, SecretsView, Settings, Vault, VersionRef,
+    Actor, Env, EnvCounts, EnvPreview, EnvSet, FolderCount, HistoryEntry, Inherited, Kind,
+    LoginCounts, LoginDetail, LoginInput, LoginSummary, LoginUrl, LoginsView, MAX_PICTURE_BYTES,
+    MAX_URLS, MatchRule, ModelError, OtpView, PasswordVersion, PreviewEntry, PreviewStatus,
+    Profile, ProjectNode, STRONG_SCORE, Scorer, SearchLogin, SearchSecret, SecretDetail, SecretRow,
+    SecretsView, Settings, TotpChange, Vault, VersionRef,
 };
 pub use store::{Change, Header, Row, RowId, Store, Unlocked, VaultError};
