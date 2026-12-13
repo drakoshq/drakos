@@ -4,8 +4,9 @@
 /* our own window frame: Mac-style buttons, grey until the pointer is over them */
 .wc{display:flex;gap:8px;flex:none;margin-right:4px}
 .wc button{width:12px;height:12px;border-radius:50%;padding:0;display:grid;place-items:center;background:var(--g500);color:transparent}
-.wc:hover .wc-close,.wc:focus-within .wc-close{background:#ff5f57}.wc:hover .wc-min,.wc:focus-within .wc-min{background:#febc2e}.wc:hover .wc-max,.wc:focus-within .wc-max{background:#28c840}
-.wc:hover button,.wc:focus-within button{color:rgba(0,0,0,.6)}.wc button:focus-visible{border-radius:50%}
+/* hover, or keyboard focus (:focus-visible): a mouse click leaves focus behind and must not keep the colours */
+.wc:hover .wc-close,.wc:has(:focus-visible) .wc-close{background:#ff5f57}.wc:hover .wc-min,.wc:has(:focus-visible) .wc-min{background:#febc2e}.wc:hover .wc-max,.wc:has(:focus-visible) .wc-max{background:#28c840}
+.wc:hover button,.wc:has(:focus-visible) button{color:rgba(0,0,0,.6)}.wc button:focus-visible{border-radius:50%}
 .gatebar{height:52px;flex:none;display:flex;align-items:center;padding:0 16px}
 .top,.gatebar{user-select:none;-webkit-user-select:none}
 .gate{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}

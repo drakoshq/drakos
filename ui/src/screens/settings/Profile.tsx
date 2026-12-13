@@ -47,28 +47,40 @@ export function Profile() {
     };
   }, [backend]);
 
+  type Field = keyof ProfileData;
+  // The "@" is drawn in front of the field; one typed there isn't part of the name.
+  const typedUsername = () => username.trim().replace(/^@/, "");
+
   /**
-   * Saves the whole profile. With no profile yet, nothing is saved until both
+   * Saves one field: the others keep their saved values, so a bad draft in one
+   * field never blocks another. With no profile yet, nothing is saved until both
    * the name and the username are filled in; a picture waits for them.
    */
-  const save = async (next: ProfileData) => {
+  const save = async <K extends Field>(field: K, value: ProfileData[K]) => {
     if (saved === undefined) return;
+    const next: ProfileData = saved
+      ? { ...saved, [field]: value }
+      : { fullName, username: typedUsername(), picture, [field]: value };
     if (!saved && (!next.fullName.trim() || !next.username.trim())) return;
-    if (saved && next.fullName === saved.fullName && next.username === saved.username && next.picture === saved.picture) {
-      return setErrors({});
-    }
+    if (saved && next[field] === saved[field]) return setErrors((e) => ({ ...e, [field]: undefined }));
     try {
       await backend.setProfile(next);
     } catch (e) {
-      return setErrors(errorFor(e instanceof Error ? e.message : "Couldn't save"));
+      return setErrors((prev) => ({ ...prev, ...errorFor(e instanceof Error ? e.message : "Couldn't save") }));
     }
-    setErrors({});
-    show(await backend.profile());
+    const p = await backend.profile();
+    if (saved && p) {
+      // Only the saved field takes the vault's (normalised) value: the others may hold drafts.
+      setSaved(p);
+      if (field === "fullName") setFullName(p.fullName);
+      if (field === "username") setUsername(p.username);
+      setErrors((e) => ({ ...e, [field]: undefined }));
+    } else {
+      show(p);
+      setErrors({});
+    }
     invalidate();
   };
-  // The "@" is drawn in front of the field; one typed there isn't part of the name.
-  const current = (): ProfileData => ({ fullName, username: username.trim().replace(/^@/, ""), picture });
-  const onKey = (e: React.KeyboardEvent) => e.key === "Enter" && void save(current());
 
   const choose = async (f: File | undefined) => {
     if (!f) return;
@@ -78,13 +90,13 @@ export function Profile() {
     } catch (e) {
       return setErrors({ picture: e instanceof Error ? e.message : "Couldn't read that file" });
     }
-    setErrors({});
+    setErrors((e) => ({ ...e, picture: undefined }));
     setPicture(url);
-    await save({ ...current(), picture: url });
+    await save("picture", url);
   };
   const remove = async () => {
     setPicture(null);
-    await save({ ...current(), picture: null });
+    await save("picture", null);
   };
 
   return (
@@ -127,8 +139,8 @@ export function Profile() {
           maxLength={64}
           error={errors.fullName}
           onChange={setFullName}
-          onBlur={() => void save(current())}
-          onKeyDown={onKey}
+          onBlur={() => void save("fullName", fullName)}
+          onKeyDown={(e) => e.key === "Enter" && void save("fullName", fullName)}
         />
         <div style={{ height: 16 }} />
         <Field
@@ -139,8 +151,8 @@ export function Profile() {
           leading={<span className="pre">@</span>}
           aria-describedby={hintId}
           onChange={setUsername}
-          onBlur={() => void save(current())}
-          onKeyDown={onKey}
+          onBlur={() => void save("username", typedUsername())}
+          onKeyDown={(e) => e.key === "Enter" && void save("username", typedUsername())}
         />
         <div className="fhint" id={hintId}>
           Letters, numbers, dots and dashes.

@@ -21,6 +21,7 @@ const backend: Backend = inTauri()
       fresh: params.has("fresh"),
       needsSecretKey: params.has("needsSecretKey"),
       empty: params.has("empty"),
+      hang: params.has("hang"),
       now: new Date(FAKE_NOW),
     });
 

@@ -115,3 +115,23 @@ test("gate screens get the strip", async ({ page }) => {
   await expect(page).toHaveURL(/#\/kit$/);
   await strip("windows");
 });
+
+test("buttons go grey again after a click", async ({ page }) => {
+  await unlock(page, "?platform=windows");
+  const bg = (name: string) => group(page).getByRole("button", { name }).evaluate((el) => getComputedStyle(el).backgroundColor);
+  await group(page).getByRole("button", { name: "Minimise" }).click();
+  await page.mouse.move(700, 450);
+  expect(await bg("Close")).toBe(await bg("Minimise"));
+  expect(await bg("Close")).not.toBe("rgb(255, 95, 87)");
+  // Keyboard focus still shows the colours.
+  await group(page).getByRole("button", { name: "Close" }).focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  expect(await bg("Close")).toBe("rgb(255, 95, 87)");
+});
+
+test("while the app is starting, the window can still be moved and closed", async ({ page }) => {
+  await page.goto("/?hang=1&platform=windows");
+  await expect(group(page)).toBeVisible();
+  await expect(page.locator(".gatebar")).toBeVisible();
+});

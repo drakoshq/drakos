@@ -7,7 +7,7 @@ import type { VaultState } from "./backend/types";
 import { parseRoute, toHash, type Route } from "./lib/routes";
 import { CreateVault } from "./screens/CreateVault";
 import { EmergencyKit } from "./screens/EmergencyKit";
-import { Unlock } from "./screens/Unlock";
+import { GateBar, Unlock } from "./screens/Unlock";
 import { SecretsPage } from "./screens/secrets/SecretsPage";
 import { Logins } from "./screens/Logins";
 import { ActivityPage } from "./screens/activity/ActivityPage";
@@ -165,7 +165,13 @@ export function App() {
     [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd, stillUnlocked, showPendingKit],
   );
 
-  if (!state || !route) return <div className="app" />;
+  // Still asking the app what state the vault is in: the window can already be moved and closed.
+  if (!state || !route)
+    return (
+      <div className="app">
+        <GateBar />
+      </div>
+    );
 
   return (
     <AppContext.Provider value={state}>

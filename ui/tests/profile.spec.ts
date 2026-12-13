@@ -172,3 +172,15 @@ test("remove picture falls back to initials", async ({ page }) => {
   await expect(footer(page).locator(".av")).toHaveText("AM");
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
 });
+
+test("one invalid field doesn't block saving the other", async ({ page }) => {
+  await unlock(page);
+  await openProfile(page);
+  await page.getByLabel("Username").fill("a");
+  await page.getByLabel("Username").blur();
+  await expect(page.getByText("Use 2–32 characters: a–z, 0–9, dots and dashes")).toBeVisible();
+  await page.getByLabel("Full name").fill("Sam Lee");
+  await page.getByLabel("Full name").blur();
+  await expect(footer(page)).toContainText("Sam Lee");
+  await expect(footer(page)).toContainText("@alex");
+});
