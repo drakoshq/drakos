@@ -1,6 +1,7 @@
 //! The Drakos desktop app. It owns the IPC server; the UI talks to it only
 //! through allow-listed Tauri commands.
 
+mod agents;
 mod ipc_handler;
 mod kit;
 mod prefs;
@@ -250,7 +251,12 @@ pub fn run() {
             vault::settings,
             vault::update_setting,
             vault::save_emergency_kit,
-            vault::export_backup
+            vault::export_backup,
+            vault::tasks,
+            vault::task,
+            vault::decide_task,
+            vault::agents,
+            vault::remove_rule
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -297,8 +303,18 @@ pub fn run() {
                 std::thread::spawn(move || vault::on_suspend(&app));
             });
             let endpoint = Endpoint::for_current_user()?;
+            let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            app.manage(vault::McpState(Arc::clone(&ready)));
+            // A task arrived or changed: the window refreshes Activity.
+            let notify = handle.clone();
+            let desk = Arc::new(agents::AgentDesk::new(move || {
+                let _ = notify.emit("tasks-changed", ());
+            }));
             tauri::async_runtime::spawn(async move {
-                match serve(endpoint, Arc::new(ipc_handler::AppIpc { session })).await {
+                let ipc = ipc_handler::AppIpc { session, desk };
+                let result = serve(endpoint, Arc::new(ipc)).await;
+                ready.store(false, std::sync::atomic::Ordering::Relaxed);
+                match result {
                     Ok(()) => {}
                     Err(ServeError::Insecure) => {
                         eprintln!("Drakos can't start: its folder has unsafe permissions.");

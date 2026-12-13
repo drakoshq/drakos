@@ -40,6 +40,11 @@ fn main() {
             "update_setting",
             "save_emergency_kit",
             "export_backup",
+            "tasks",
+            "task",
+            "decide_task",
+            "agents",
+            "remove_rule",
         ]));
     tauri_build::try_build(attrs).expect("tauri build script");
 }

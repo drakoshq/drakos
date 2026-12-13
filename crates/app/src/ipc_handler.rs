@@ -1,19 +1,22 @@
-//! Answers the app's local clients (CLI, MCP, extension). They only ever learn
-//! whether the vault is locked; the vault key never leaves this process.
+//! Answers the app's local clients (CLI, MCP, extension). Status says whether
+//! the vault is locked; agent requests go to the agent desk. No value and no
+//! key ever leaves this process.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use drakos_core::ipc::{ErrorCode, Request, Response};
 use drakos_platform::ipc::{Handler, Peer};
 
+use crate::agents::{AgentDesk, Clock};
 use crate::vault::VaultSession;
 
 pub struct AppIpc {
     pub session: Arc<Mutex<VaultSession>>,
+    pub desk: Arc<AgentDesk>,
 }
 
 impl Handler for AppIpc {
-    fn handle(&self, _peer: &Peer, req: Request) -> Response {
+    fn handle(&self, peer: &Peer, req: Request) -> Response {
         match req {
             // A status probe isn't activity: polling it mustn't keep the vault open.
             Request::Status {} => Response::Status {
@@ -27,9 +30,7 @@ impl Handler for AppIpc {
             Request::Hello { .. } => Response::Error {
                 code: ErrorCode::BadRequest,
             },
-            _ => Response::Error {
-                code: ErrorCode::NotAllowed,
-            },
+            req => self.desk.handle(&self.session, peer, req, Clock::now()),
         }
     }
 }
@@ -63,6 +64,7 @@ mod tests {
             dir,
             AppIpc {
                 session: Arc::new(Mutex::new(session)),
+                desk: Arc::new(AgentDesk::new(|| {})),
             },
         )
     }

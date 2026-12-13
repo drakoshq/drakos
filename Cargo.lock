@@ -1182,9 +1182,11 @@ version = "0.0.1"
 dependencies = [
  "base64 0.23.1",
  "drakos-core",
+ "drakos-mcp",
  "drakos-platform",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -1193,6 +1195,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "zeroize",
  "zxcvbn",
 ]

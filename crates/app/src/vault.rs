@@ -9,8 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use drakos_core::crypto::{self, KdfParams, SecretKey};
 use drakos_core::ipc::VaultState;
+use drakos_core::vault::tasks::{AgentView, RuleView, TaskDetail, TaskList};
 use drakos_core::vault::{
-    Actor, Env, EnvPreview, ModelError, Profile, ProjectNode, SearchSecret, SecretDetail,
+    Actor, Env, EnvPreview, Header, ModelError, Profile, ProjectNode, SearchSecret, SecretDetail,
     SecretsView, Settings, Store, Vault, VaultError,
 };
 use drakos_platform::clipboard::Clipboard;
@@ -86,6 +87,27 @@ fn hex(id: &[u8; 16]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn hex32(b: &[u8; 32]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn parse_hex32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 || !s.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// The keychain entry holding a vault's checked inbox key (public, but its
+/// integrity matters).
+fn inbox_account(vault_id: &[u8; 16]) -> String {
+    format!("{}.inbox", hex(vault_id))
+}
+
 pub fn score_password(password: &str) -> u8 {
     if password.is_empty() {
         return 0;
@@ -115,6 +137,12 @@ pub struct VaultSession {
     locked_at: String,
     name_hint: Option<String>,
     sleep: SleepDetector,
+    /// The inbox key checked at the last unlock (also kept in the keychain).
+    /// A locked app seals agent submissions only to this key: the file's own
+    /// copy is plaintext, so a swapped file could name someone else's key.
+    inbox_pin: Option<([u8; 16], [u8; 32])>,
+    /// Agents that called while locked, saved at the next unlock.
+    seen_locked: Vec<(String, Option<String>, u64)>,
 }
 
 impl VaultSession {
@@ -136,6 +164,8 @@ impl VaultSession {
             locked_at: drakos_core::vault::model::now_iso(),
             name_hint,
             sleep: SleepDetector::new(),
+            inbox_pin: None,
+            seen_locked: Vec::new(),
         }
     }
 
@@ -217,6 +247,7 @@ impl VaultSession {
         self.fresh_key = Some(shown.clone());
         self.kit_pending = true;
         self.last_active = now;
+        self.opened();
         Ok(shown)
     }
 
@@ -252,7 +283,57 @@ impl VaultSession {
         self.write_label(vault.name());
         self.vault = Some(vault);
         self.last_active = now;
+        self.opened();
         Ok(())
+    }
+
+    /// Just unlocked (or created): pin the inbox key, save the agents seen
+    /// while locked, and settle the inbox (expiry, rules).
+    fn opened(&mut self) {
+        let now = crate::agents::unix_now();
+        let Some(v) = self.vault.as_mut() else { return };
+        let h = v.header();
+        let (id, pk) = (h.vault_id, h.inbox_pk);
+        self.inbox_pin = Some((id, pk));
+        self.keys.set(&inbox_account(&id), &hex32(&pk));
+        for (name, program, at) in self.seen_locked.drain(..) {
+            let _ = v.agent_seen(&name, program.as_deref(), at);
+        }
+        let _ = v.sweep(now);
+    }
+
+    /// The inbox key to seal to while locked: only one checked at an unlock.
+    pub fn pinned_inbox(&self, header: &Header) -> Option<[u8; 32]> {
+        let pk = match self.inbox_pin {
+            Some((id, pk)) if id == header.vault_id => Some(pk),
+            _ => self
+                .keys
+                .get(&inbox_account(&header.vault_id))
+                .and_then(|s| parse_hex32(&s)),
+        };
+        pk.filter(|pk| *pk == header.inbox_pk)
+    }
+
+    /// An agent called. Saved in the vault when it's open, kept until then.
+    pub fn agent_seen(&mut self, name: &str, program: Option<&str>, now: u64) {
+        match self.vault.as_mut() {
+            Some(v) => {
+                let _ = v.agent_seen(name, program, now);
+            }
+            None => {
+                let program = program.map(str::to_string);
+                let full = self.seen_locked.len() >= 50;
+                match self
+                    .seen_locked
+                    .iter_mut()
+                    .find(|(n, p, _)| n == name && *p == program)
+                {
+                    Some(seen) => seen.2 = now,
+                    None if !full => self.seen_locked.push((name.to_string(), program, now)),
+                    None => {}
+                }
+            }
+        }
     }
 
     /// Drops the vault (keys and values zeroise). `true` if it was unlocked.
@@ -879,6 +960,85 @@ pub fn restore_version(
 #[tauri::command(async)]
 pub fn search_index(state: State<'_, SessionState>) -> Res<Vec<SearchSecret>> {
     with(&state, |s| Ok(s.vault()?.search_index()))
+}
+
+// ---- Agents: Activity and Settings -> Agents -------------------------------
+
+/// Whether the IPC server `drakos mcp` talks to is up.
+pub struct McpState(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+fn task_id(id: &str) -> Result<[u8; 16], SessionError> {
+    drakos_core::agent::task_id(id).map_err(|_| SessionError::Model(ModelError::NotFound))
+}
+
+/// Every task, newest first. Expires and applies rules first.
+#[tauri::command(async)]
+pub fn tasks(state: State<'_, SessionState>) -> Res<TaskList> {
+    with(&state, |s| {
+        let now = crate::agents::unix_now();
+        let v = s.vault_mut()?;
+        v.sweep(now)?;
+        Ok(v.task_list(now)?)
+    })
+}
+
+#[tauri::command(async)]
+pub fn task(state: State<'_, SessionState>, id: String) -> Res<TaskDetail> {
+    with(&state, |s| {
+        let now = crate::agents::unix_now();
+        Ok(s.vault()?.task_detail(&task_id(&id)?, now)?)
+    })
+}
+
+/// `fingerprint` is the one the card showed: approving anything else is refused.
+#[tauri::command(async)]
+pub fn decide_task(
+    state: State<'_, SessionState>,
+    id: String,
+    decision: String,
+    always_allow: bool,
+    fingerprint: Option<String>,
+) -> Res<()> {
+    let approve = match decision.as_str() {
+        "approve" => true,
+        "deny" => false,
+        _ => return Err(SessionError::Model(ModelError::NotFound).to_string()),
+    };
+    with(&state, |s| {
+        let now = crate::agents::unix_now();
+        Ok(s.vault_mut()?.decide(
+            &task_id(&id)?,
+            approve,
+            always_allow,
+            fingerprint.as_deref(),
+            now,
+        )?)
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsView {
+    mcp_ready: bool,
+    agents: Vec<AgentView>,
+    always_allowed: Vec<RuleView>,
+}
+
+#[tauri::command(async)]
+pub fn agents(state: State<'_, SessionState>, mcp: State<'_, McpState>) -> Res<AgentsView> {
+    with(&state, |s| {
+        let v = s.vault()?;
+        Ok(AgentsView {
+            mcp_ready: mcp.0.load(std::sync::atomic::Ordering::Relaxed),
+            agents: v.agents_view(),
+            always_allowed: v.rules_view(),
+        })
+    })
+}
+
+#[tauri::command(async)]
+pub fn remove_rule(state: State<'_, SessionState>, id: String) -> Res<()> {
+    with(&state, |s| Ok(s.vault_mut()?.remove_rule(&id)?))
 }
 
 /// The UI's Settings. Biometric unlock arrives with release prep: off for now.
