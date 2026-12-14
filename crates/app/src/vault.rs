@@ -1174,8 +1174,9 @@ async fn save_with_dialog(
 }
 
 /// `dest` is the live vault or one of its files (by any name that resolves to
-/// them): saving there would destroy the vault.
-fn is_vault_file(vault: &Path, dest: &Path) -> bool {
+/// them): saving there would destroy the vault. Other names, including hard
+/// links to the vault, are safe because saves replace them by rename.
+pub(crate) fn is_vault_file(vault: &Path, dest: &Path) -> bool {
     let canon = |p: &Path| std::fs::canonicalize(p).ok();
     let Some(dir) = vault.parent().and_then(canon) else {
         return false;
@@ -1194,28 +1195,10 @@ fn is_vault_file(vault: &Path, dest: &Path) -> bool {
 }
 
 /// Write a new owner-only file next to `dest`, then move it over `dest`: an
-/// existing file is replaced, never written through, and keeps no old permissions.
+/// existing file (or a hard link to the vault) is replaced, never written
+/// through, and keeps no old permissions.
 fn write_private(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut tmp_name = dest.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = dest.with_file_name(tmp_name);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let result = opts.open(&tmp).and_then(|mut f| {
-        f.write_all(bytes)?;
-        f.sync_all()
-    });
-    let result = result.and_then(|()| std::fs::rename(&tmp, dest));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    drakos_platform::private_file::write(dest, bytes)
 }
 
 fn io_err() -> SessionError {
@@ -1254,13 +1237,31 @@ pub async fn export_backup(app: AppHandle, state: State<'_, SessionState>) -> Re
         &drakos_core::vault::model::now_iso()[..10]
     );
     save_with_dialog(&app, ("Drakos vault", &["drakos"]), name, move |path| {
-        let s = session.lock().unwrap_or_else(PoisonError::into_inner);
-        if is_vault_file(s.path(), &path) {
-            return Err(io_err());
-        }
-        Ok(s.vault()?.backup_to(&path)?)
+        backup_into(
+            &session.lock().unwrap_or_else(PoisonError::into_inner),
+            &path,
+        )
     })
     .await
+}
+
+/// Back up the open vault to `path`: into a new private file beside it, then
+/// renamed over it, so an existing file there (even a hard link to the live
+/// vault) is replaced, never written through.
+fn backup_into(s: &VaultSession, path: &Path) -> Result<(), SessionError> {
+    if is_vault_file(s.path(), path) {
+        return Err(io_err());
+    }
+    let v = s.vault()?;
+    let mut failed = None;
+    drakos_platform::private_file::replace(path, |tmp, file| {
+        drop(file); // SQLite opens it by path
+        v.backup_to(tmp).map_err(|e| {
+            failed = Some(e);
+            std::io::Error::other("backup failed")
+        })
+    })
+    .map_err(|_| failed.map_or_else(io_err, SessionError::from))
 }
 
 #[cfg(test)]
@@ -1716,6 +1717,37 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         t.s.unlock(PW, None, Instant::now()).unwrap();
         assert_eq!(mode(&dir), 0o700);
+    }
+
+    #[test]
+    fn a_backup_never_writes_through_a_hard_link_to_the_vault() {
+        use std::io::Write;
+        let mut t = session();
+        t.s.create(PW, Instant::now()).unwrap();
+        t.s.vault_mut().unwrap().rename("Work").unwrap();
+        let before = std::fs::read(t.s.path()).unwrap();
+        let other = tempfile::tempdir_in(t.s.path().parent().unwrap()).unwrap();
+        let link = other.path().join("backup.drakos");
+        std::fs::hard_link(t.s.path(), &link).unwrap();
+        backup_into(&t.s, &link).unwrap();
+        // The vault is as it was, and the link's name now holds a separate copy.
+        assert_eq!(std::fs::read(t.s.path()).unwrap(), before);
+        let copy = Store::open(&link).unwrap();
+        assert_eq!(
+            copy.header().vault_id,
+            Store::open(t.s.path()).unwrap().header().vault_id
+        );
+        // No longer the same file: writing to it leaves the vault alone.
+        drop(copy);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&link)
+            .unwrap()
+            .write_all(b"x")
+            .unwrap();
+        assert_eq!(std::fs::read(t.s.path()).unwrap(), before);
+        // Its own name is still refused.
+        assert!(backup_into(&t.s, t.s.path()).is_err());
     }
 
     #[test]

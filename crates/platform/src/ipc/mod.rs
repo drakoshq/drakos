@@ -28,6 +28,14 @@ use unix as sys;
 mod windows;
 #[cfg(windows)]
 use windows as sys;
+#[cfg(windows)]
+pub(crate) use windows::create_private_file;
+#[cfg(all(windows, test))]
+pub(crate) use windows::file_dacl_sddl;
+#[cfg(all(windows, test))]
+pub(crate) fn current_user_sid_string() -> std::io::Result<String> {
+    windows::current_user_sid()
+}
 
 /// A connection opened without the `Hello` handshake. Tests use it to send raw bytes.
 #[doc(hidden)]

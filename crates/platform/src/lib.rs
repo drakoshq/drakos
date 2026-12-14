@@ -6,5 +6,6 @@ pub mod clipboard;
 pub mod ipc;
 #[cfg(feature = "desktop")]
 pub mod keychain;
+pub mod private_file;
 pub mod sleep;
 pub mod user_path;

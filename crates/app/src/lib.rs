@@ -171,7 +171,17 @@ async fn theme_export(app: AppHandle, id: String) -> Result<String, String> {
     let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
         return Ok("cancelled".into());
     };
-    std::fs::write(path, text).map_err(|_| "couldn't save")?;
+    // Never over the live vault (or its sidecar files), on any system; and
+    // saved by rename, so not through a hard link to it either.
+    let vault = app
+        .state::<vault::SessionState>()
+        .get()
+        .path()
+        .to_path_buf();
+    if vault::is_vault_file(&vault, &path) {
+        return Err("couldn't save".into());
+    }
+    drakos_platform::private_file::write(&path, text.as_bytes()).map_err(|_| "couldn't save")?;
     Ok("saved".into())
 }
 
