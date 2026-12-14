@@ -194,7 +194,7 @@ export const AGENTS: AgentsView = {
     { id: "codex", name: "Codex", program: CODEX_EXE, activeAt: "2026-12-07T10:00:00Z" },
   ],
   alwaysAllowed: [
-    { id: "aa-stripe", site: "stripe.com", target: "harbor", agent: "Claude Code", program: CLAUDE_EXE, since: "2026-12-07T09:00:00Z" },
-    { id: "aa-resend", site: "resend.com", target: "acme / api", agent: "Claude Code", program: CLAUDE_EXE, since: "2026-11-02T09:00:00Z" },
+    { id: "aa-stripe", site: "stripe.com", target: "harbor / development", agent: "Claude Code", program: CLAUDE_EXE, since: "2026-12-07T09:00:00Z", until: "2027-01-06T09:00:00Z" },
+    { id: "aa-resend", site: "resend.com", target: "acme / api / development", agent: "Claude Code", program: CLAUDE_EXE, since: "2026-11-20T09:00:00Z", until: "2026-12-20T09:00:00Z" },
   ],
 };

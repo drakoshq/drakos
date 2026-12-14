@@ -172,7 +172,7 @@ fn deny_and_expiry_destroy_the_sealed_value() {
         t.v().task_status(&left, T0 + 600),
         Some(TaskStatus::Expired)
     );
-    assert!(t.v().sweep(T0 + 600).unwrap());
+    assert!(t.v().sweep(T0 + 600, &tasks::Vouched::default()).unwrap());
     assert_eq!(
         approve(&mut t, &left, false, T0 + 601),
         Err(ModelError::NotFound)
@@ -232,7 +232,7 @@ fn rules_save_new_names_and_nothing_else() {
             rules[0].target.as_str(),
             rules[0].agent.as_str()
         ),
-        ("resend.com", "acme", "Claude Code")
+        ("resend.com", "acme / development", "Claude Code")
     );
 
     // A new name from the same agent, program, site and project: saved at once.
@@ -357,7 +357,8 @@ fn submissions_land_while_locked_and_wait_for_unlock() {
     approve(&mut t, &first, true, T0).unwrap();
 
     let store = t.lock();
-    let new = tasks::submit_locked(
+    let mut vouched = tasks::Vouched::default();
+    let (new, d) = tasks::submit_locked(
         &store,
         &pin,
         &add("WHILE_LOCKED", Some("resend.com")),
@@ -365,7 +366,8 @@ fn submissions_land_while_locked_and_wait_for_unlock() {
         T0 + 1,
     )
     .unwrap();
-    let ask = tasks::submit_locked(
+    vouched.insert(d);
+    let (ask, d) = tasks::submit_locked(
         &store,
         &pin,
         &add("OLD_KEY", Some("resend.com")),
@@ -373,8 +375,19 @@ fn submissions_land_while_locked_and_wait_for_unlock() {
         T0 + 1,
     )
     .unwrap();
-    let late =
+    vouched.insert(d);
+    let (late, _) =
         tasks::submit_locked(&store, &pin, &add("TOO_LATE", None), Some(VALUE), T0 - 600).unwrap();
+    // Sealed by someone else with the public inbox key, matching the rule:
+    // the app didn't receive it, so it never rides the rule.
+    let (forged, _) = tasks::submit_locked(
+        &store,
+        &pin,
+        &add("FORGED", Some("resend.com")),
+        Some(VALUE),
+        T0 + 1,
+    )
+    .unwrap();
     assert_eq!(
         tasks::locked_status(&store, &new, T0 + 2),
         Some(TaskStatus::NeedsYou)
@@ -384,15 +397,90 @@ fn submissions_land_while_locked_and_wait_for_unlock() {
         Some(TaskStatus::Expired)
     );
     assert_eq!(tasks::locked_status(&store, &[0; 16], T0 + 2), None);
-    assert_eq!(store.inbox_count().unwrap(), 3);
+    assert_eq!(store.inbox_count().unwrap(), 4);
     drop(store);
     file_never_holds_the_value(&t.path);
 
     t.unlock();
-    t.v().sweep(T0 + 3).unwrap();
+    t.v().sweep(T0 + 3, &vouched).unwrap();
     assert_eq!(t.v().task_status(&new, T0 + 3), Some(TaskStatus::Done));
     assert_eq!(t.v().task_status(&ask, T0 + 3), Some(TaskStatus::NeedsYou));
     assert_eq!(t.v().task_status(&late, T0 + 3), Some(TaskStatus::Expired));
+    assert_eq!(
+        t.v().task_status(&forged, T0 + 3),
+        Some(TaskStatus::NeedsYou)
+    );
+}
+
+/// The owner's rules for "always allow": one environment (Production never
+/// inherits from Development), one project by identity, and an expiry.
+#[test]
+fn rules_are_one_environment_one_project_and_expire() {
+    let mut t = vault();
+    let first = t
+        .v()
+        .submit(&add("DEV_1", Some("resend.com")), Some(VALUE), T0)
+        .unwrap();
+    approve(&mut t, &first, true, T0 + 1).unwrap();
+    let rule = &t.v().rules_view()[0];
+    assert_eq!(rule.target, "acme / development");
+    assert_eq!(rule.until, "2027-02-14T08:00:01Z"); // 30 days
+
+    // Another environment of the same project asks.
+    let mut prod = add("PROD_1", Some("resend.com"));
+    prod.env = Env::Production;
+    let prod = t.v().submit(&prod, Some(VALUE), T0 + 2).unwrap();
+    assert_eq!(t.v().task_status(&prod, T0 + 2), Some(TaskStatus::NeedsYou));
+
+    // The project renamed and a new one made at its old path: the rule
+    // stays with the old project, and the new one asks.
+    t.v().rename_project(&["acme".into()], "acme-old").unwrap();
+    t.v().create_project(None, "acme").unwrap();
+    let other = t
+        .v()
+        .submit(&add("DEV_2", Some("resend.com")), Some(VALUE), T0 + 3)
+        .unwrap();
+    assert_eq!(
+        t.v().task_status(&other, T0 + 3),
+        Some(TaskStatus::NeedsYou)
+    );
+    assert_eq!(t.v().rules_view()[0].target, "acme-old / development");
+    let mut moved = add("DEV_3", Some("resend.com"));
+    moved.project = vec!["acme-old".into()];
+    let moved = t.v().submit(&moved, Some(VALUE), T0 + 3).unwrap();
+    assert_eq!(t.v().task_status(&moved, T0 + 3), Some(TaskStatus::Done));
+
+    // After 30 days it asks again, and the rule is gone.
+    let mut late = add("DEV_4", Some("resend.com"));
+    late.project = vec!["acme-old".into()];
+    let at = T0 + 1 + 30 * 86_400;
+    let late = t.v().submit(&late, Some(VALUE), at).unwrap();
+    assert_eq!(t.v().task_status(&late, at), Some(TaskStatus::NeedsYou));
+    t.v().sweep(at, &tasks::Vouched::default()).unwrap();
+    assert!(t.v().rules_view().is_empty());
+}
+
+/// An approval card belongs to the project it was shown for: a different
+/// project at the same path (renamed, then remade) needs a new card.
+#[test]
+fn an_approval_doesnt_carry_over_to_a_new_project_at_the_same_path() {
+    let mut t = vault();
+    let id = t
+        .v()
+        .submit(&add("NEW_KEY", None), Some(VALUE), T0)
+        .unwrap();
+    let shown = t.v().task_detail(&id, T0).unwrap().fingerprint;
+    t.v().rename_project(&["acme".into()], "acme-old").unwrap();
+    t.v().create_project(None, "acme").unwrap();
+    assert_eq!(
+        t.v().decide(&id, true, false, shown.as_deref(), T0 + 1),
+        Err(ModelError::Changed)
+    );
+    assert!(
+        t.v()
+            .value(&["acme".into()], "NEW_KEY", Env::Development)
+            .is_err()
+    );
 }
 
 #[test]
@@ -424,7 +512,7 @@ fn a_tampered_entry_is_dropped_unopened() {
     drop(c);
     t.unlock();
     assert_eq!(t.v().task_status(&id, T0), None);
-    t.v().sweep(T0).unwrap();
+    t.v().sweep(T0, &tasks::Vouched::default()).unwrap();
     let store = t.lock();
     assert_eq!(store.inbox_count().unwrap(), 0);
 }

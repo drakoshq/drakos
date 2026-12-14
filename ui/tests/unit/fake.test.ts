@@ -78,8 +78,12 @@ test("approving needs the card's fingerprint", async () => {
   expect(done.status).toBe("done");
   expect(done.fingerprint).toBeNull();
   expect((await f.tasks()).counts["needs-you"]).toBe(0);
-  const rule = (await f.agents()).alwaysAllowed[0]!;
-  expect([rule.site, rule.target, rule.agent]).toEqual(["stripe.com", "harbor", "Claude Code"]);
+  // The fixture already has this rule: approving with "always allow" adds no second one.
+  const rules = (await f.agents()).alwaysAllowed.filter((r) => r.site === "stripe.com");
+  expect(rules.map((r) => [r.target, r.agent])).toEqual([["harbor / development", "Claude Code"]]);
+  // And the approved secret was saved.
+  const saved = (await f.secrets(["harbor"], "Development")).own.find((s) => s.name === "STRIPE_SECRET_KEY");
+  expect(saved?.set.Development).toBe(true);
   await expect(f.decideTask("t-stripe", "deny", false, null)).rejects.toThrow("Not found");
 });
 

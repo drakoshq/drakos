@@ -688,6 +688,14 @@ export class FakeBackend implements Backend {
       if (t.kind !== "add") throw new Error("Nothing to approve yet");
       if (fingerprint !== t.fingerprint) throw new Error("This request changed. Check it again");
     }
+    // Like the vault: the secret is saved first, and only an approval saves it.
+    if (decision === "approve") {
+      await this.addSecrets(
+        t.project,
+        t.env,
+        t.names.map((name) => ({ name, value: `agent-${name.toLowerCase()}` })),
+      );
+    }
     const from = t.status;
     t.status = decision === "approve" ? "done" : "denied";
     t.decidedBy = "you";
@@ -696,14 +704,20 @@ export class FakeBackend implements Backend {
     t.canAlwaysAllow = false;
     this.taskCounts[from] -= 1;
     this.taskCounts.done += 1;
-    if (decision === "approve" && alwaysAllow && t.site && t.program) {
+    const site = t.site;
+    const program = t.program;
+    const exists = this.agents_.alwaysAllowed.some(
+      (r) => r.site === site && r.target === t.destination && r.agent === t.agentName && r.program === program && new Date(r.until) > this.now,
+    );
+    if (decision === "approve" && alwaysAllow && site && program && !exists) {
       this.agents_.alwaysAllowed.unshift({
         id: `aa-${id}`,
-        site: t.site,
-        target: t.project.join(" / "),
+        site,
+        target: t.destination,
         agent: t.agentName,
-        program: t.program,
+        program,
         since: this.now.toISOString(),
+        until: new Date(this.now.getTime() + 30 * 86_400_000).toISOString(),
       });
     }
   }

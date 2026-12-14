@@ -199,7 +199,8 @@ export interface Settings {
 export interface AgentsView {
   mcpReady: boolean;
   agents: { id: string; name: string; program: string | null; activeAt: string }[];
-  alwaysAllowed: { id: string; site: string; target: string; agent: string; program: string; since: string }[];
+  /** "Always allow" rules: one site, agent and program, one project and environment, until they expire. */
+  alwaysAllowed: { id: string; site: string; target: string; agent: string; program: string; since: string; until: string }[];
 }
 
 /** Agents with a known setup command. */

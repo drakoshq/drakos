@@ -75,11 +75,34 @@ test("deny records denied", async ({ page }) => {
   await expect(page.getByRole("row", { name: /STRIPE_SECRET_KEY/ }).getByText("Denied")).toBeVisible();
 });
 
-test("always allow adds a rule", async ({ page }) => {
+const RULE = "stripe.com → harbor / development";
+
+test("always allow adds a rule for that environment, once, and the secret is saved", async ({ page }) => {
+  // Start without the fixture's rule for this scope.
+  await page.goto("/#/settings/agents");
+  await page.getByRole("button", { name: `Remove ${RULE}` }).click();
+  await expect(page.getByText(RULE, { exact: true })).toHaveCount(0);
+
   await page.goto("/#/task/t-stripe");
-  await page.getByRole("checkbox", { name: "Always allow stripe.com for harbor" }).click();
+  await page.getByRole("checkbox", { name: "Always allow stripe.com for harbor / development, for 30 days", exact: true }).click();
   await page.getByRole("button", { name: "Approve" }).click();
   await expect(page.locator(".card", { hasText: "Approved" })).toBeVisible();
+
+  await page.goto("/#/settings/agents");
+  await expect(page.getByText(RULE, { exact: true })).toHaveCount(1);
+  await expect(page.getByText("Claude Code · claude.exe · until 6 Jan")).toBeVisible();
+  // The approved secret is in the vault.
+  await page.goto("/#/secrets/harbor");
+  await expect(page.getByRole("row", { name: /STRIPE_SECRET_KEY/ }).getByText("Not set")).toHaveCount(0);
+});
+
+test("approving with always allow when the rule exists doesn't add another", async ({ page }) => {
+  await page.goto("/#/task/t-stripe");
+  await page.getByRole("checkbox", { name: /^Always allow stripe\.com/ }).click();
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.locator(".card", { hasText: "Approved" })).toBeVisible();
+  await page.goto("/#/settings/agents");
+  await expect(page.getByText(RULE, { exact: true })).toHaveCount(1);
 });
 
 test("a capture request says what it waits for and can be cancelled", async ({ page }) => {

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use drakos_core::crypto::{self, KdfParams, SecretKey};
 use drakos_core::ipc::VaultState;
-use drakos_core::vault::tasks::{AgentView, RuleView, TaskDetail, TaskList};
+use drakos_core::vault::tasks::{self, AgentView, RuleView, TaskDetail, TaskList};
 use drakos_core::vault::{
     Actor, Env, EnvPreview, Header, ModelError, Profile, ProjectNode, SecretDetail, SecretsView,
     Settings, Store, Vault, VaultError, owner_only,
@@ -160,6 +160,9 @@ pub struct VaultSession {
     inbox_pin: Option<([u8; 16], [u8; 32])>,
     /// Agents that called while locked, saved at the next unlock.
     seen_locked: Vec<(String, Option<String>, u64)>,
+    /// Inbox entries this app sealed while locked: only these can use an
+    /// "always allow" rule (anyone can seal to the public inbox key).
+    vouched: tasks::Vouched,
 }
 
 impl VaultSession {
@@ -186,6 +189,7 @@ impl VaultSession {
             sleep: SleepDetector::new(),
             inbox_pin: None,
             seen_locked: Vec::new(),
+            vouched: tasks::Vouched::default(),
         }
     }
 
@@ -338,7 +342,18 @@ impl VaultSession {
         for (name, program, at) in self.seen_locked.drain(..) {
             let _ = v.agent_seen(&name, program.as_deref(), at);
         }
-        let _ = v.sweep(now);
+        let _ = v.sweep(now, &self.vouched);
+    }
+
+    /// Settle the inbox: expiry, and rules for the entries this app vouches for.
+    pub fn sweep(&mut self, now: u64) -> Result<bool, SessionError> {
+        let v = self.vault.as_mut().ok_or(SessionError::Locked)?;
+        Ok(v.sweep(now, &self.vouched)?)
+    }
+
+    /// The app sealed this entry itself (see `vouched`).
+    pub fn vouch(&mut self, digest: [u8; 32]) {
+        self.vouched.insert(digest);
     }
 
     /// The inbox key to seal to while locked: only one checked at an unlock.
@@ -1047,9 +1062,8 @@ fn task_id(id: &str) -> Result<[u8; 16], SessionError> {
 pub fn tasks(state: State<'_, SessionState>) -> Res<TaskList> {
     with(&state, |s| {
         let now = crate::agents::unix_now();
-        let v = s.vault_mut()?;
-        v.sweep(now)?;
-        Ok(v.task_list(now)?)
+        s.sweep(now)?;
+        Ok(s.vault()?.task_list(now)?)
     })
 }
 

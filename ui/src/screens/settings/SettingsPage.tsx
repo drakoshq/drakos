@@ -250,7 +250,7 @@ function Agents() {
       {view.alwaysAllowed.map((r) => {
         const rule = `${r.site} → ${r.target}`;
         return (
-          <SetRow key={r.id} title={rule} sub={`${r.agent} · ${programName(r.program)} · since ${formatDay(r.since)}`}>
+          <SetRow key={r.id} title={rule} sub={`${r.agent} · ${programName(r.program)} · until ${formatDay(r.until)}`}>
             <Button
               small
               variant="ghost"

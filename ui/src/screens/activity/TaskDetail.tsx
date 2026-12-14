@@ -65,7 +65,9 @@ export function TaskDetail({ taskId }: { taskId: string }) {
   }, [backend, taskId, version, navigate]);
 
   const side = <ActivitySide active={task ? filterOf(task.status) : "all"} counts={list?.counts} />;
-  if (!task) return <Shell crumbs={["Personal", "Activity"]} tab="Activity" side={side}>{null}</Shell>;
+  // Until the task for this route has loaded, show none: never the previous
+  // task's card and its buttons under the new address.
+  if (!task || task.id !== taskId) return <Shell crumbs={["Personal", "Activity"]} tab="Activity" side={side}>{null}</Shell>;
   const s = STATUS[task.status];
   const speaker = task.by === "Claude" || task.by === "Codex" ? task.by : task.agentName;
 
@@ -107,7 +109,8 @@ export function TaskDetail({ taskId }: { taskId: string }) {
             </div>
           ))}
         </div>
-        <Side task={task} onDecided={invalidate} />
+        {/* A fresh card per request: a ticked "Always allow" never carries over. */}
+        <Side key={`${task.id}:${task.fingerprint ?? ""}`} task={task} onDecided={invalidate} />
       </div>
     </Shell>
   );
@@ -134,7 +137,7 @@ function Side({ task, onDecided }: { task: Task; onDecided(): void }) {
   const [always, setAlways] = useState(false);
   const decide = async (d: "approve" | "deny") => {
     try {
-      await backend.decideTask(task.id, d, always, task.fingerprint);
+      await backend.decideTask(task.id, d, always && task.canAlwaysAllow, task.fingerprint);
     } catch (e) {
       toast(e instanceof Error ? e.message : "Couldn't do that");
     }
@@ -199,7 +202,7 @@ function Side({ task, onDecided }: { task: Task; onDecided(): void }) {
       </div>
       {task.canAlwaysAllow && task.site && (
         <div style={{ marginTop: 16 }}>
-          <Checkbox className="row gap8 l13 muted" checked={always} onChange={setAlways} label={`Always allow ${task.site} for ${task.project.join(" / ")}`} />
+          <Checkbox className="row gap8 l13 muted" checked={always} onChange={setAlways} label={`Always allow ${task.site} for ${task.destination}, for 30 days`} />
         </div>
       )}
       <div className="row gap8" style={{ marginTop: 16 }}>

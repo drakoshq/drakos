@@ -113,6 +113,8 @@ pub(super) struct TaskRec {
     decided_by: DecidedBy,
 }
 
+/// "Always allow": one agent, program and site, adding new names to one
+/// project (by identity, not path) in one environment, until it expires.
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct RuleRec {
     #[serde(with = "hex_id")]
@@ -120,8 +122,25 @@ pub(super) struct RuleRec {
     agent: String,
     program: String,
     site: String,
-    project: Vec<String>,
+    #[serde(with = "hex_id")]
+    project: RowId,
+    env: Env,
     created: u64,
+    expires: u64,
+}
+
+/// How long an "always allow" rule lasts. After that the next request asks,
+/// and approving it can make a new rule.
+pub const RULE_SECS: u64 = 30 * 86_400;
+
+/// Inbox entries this app sealed itself while locked (digests of the sealed
+/// blobs). Only these, and submissions while open, can ride a rule: anyone
+/// with the public inbox key can seal an entry claiming any program.
+pub type Vouched = std::collections::HashSet<[u8; 32]>;
+
+fn digest(blob: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(blob).into()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -197,6 +216,8 @@ pub struct RuleView {
     pub agent: String,
     pub program: String,
     pub since: String,
+    /// When it stops applying (ISO 8601).
+    pub until: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -250,14 +271,15 @@ fn shape_ok(sub: &Submission, value: Option<&str>) -> bool {
 
 /// Seal a submission into a locked vault's inbox. `pinned` is the inbox key
 /// the app verified at its last unlock: the header's copy is plaintext, so a
-/// file swapped under us could name a key someone else holds.
+/// file swapped under us could name a key someone else holds. Returns the
+/// entry's id and its digest, for the app's [`Vouched`] set.
 pub fn submit_locked(
     store: &Store,
     pinned: &[u8; 32],
     sub: &Submission,
     value: Option<&str>,
     now: u64,
-) -> Result<RowId, VaultError> {
+) -> Result<(RowId, [u8; 32]), VaultError> {
     let h = store.header();
     if &h.inbox_pk != pinned || !shape_ok(sub, value) {
         return Err(VaultError::Corrupt);
@@ -265,7 +287,7 @@ pub fn submit_locked(
     let id = crypto::random_id();
     let blob = seal_entry(pinned, &h.vault_id, &id, sub, value, now)?;
     store.inbox_put(&id, now, &blob)?;
-    Ok(id)
+    Ok((id, digest(&blob)))
 }
 
 fn expired(created: u64, now: u64) -> bool {
@@ -300,13 +322,16 @@ struct Pending {
 }
 
 /// What an approval card showed: the sealed entry (so its target, names and
-/// value) and which names replace a value. Approving needs the same one.
-fn fingerprint(blob: &[u8], replaces: &[String]) -> String {
+/// value), the project it resolved to (by identity: a different project at
+/// the same path is a different card) and which names replace a value.
+/// Approving needs the same one.
+fn fingerprint(blob: &[u8], project: Option<RowId>, replaces: &[String]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    h.update(b"drakos/approval/v1");
+    h.update(b"drakos/approval/v2");
     h.update((blob.len() as u64).to_be_bytes());
     h.update(blob);
+    h.update(project.unwrap_or([0; 16]));
     for r in replaces {
         h.update([0]);
         h.update(r.as_bytes());
@@ -390,6 +415,7 @@ impl Vault {
         let id = crypto::random_id();
         let blob = seal_entry(&pk, &self.header().vault_id, &id, sub, value, now)?;
         self.store.inbox_put(&id, now, &blob)?;
+        // Received by the app itself just now: a rule may apply.
         if let Some(p) = self.open_pending(&id)? {
             self.try_rule(p, now)?;
         }
@@ -484,8 +510,15 @@ impl Vault {
         Ok(())
     }
 
-    /// Open the value and save it, with the task record, removing the entry.
-    fn save(&mut self, p: &Pending, by: DecidedBy, now: u64) -> Result<(), ModelError> {
+    /// Open the value and save it, with the task record, removing the entry,
+    /// and the new rule if there is one: all in one transaction.
+    fn save(
+        &mut self,
+        p: &Pending,
+        by: DecidedBy,
+        rule: Option<RuleRec>,
+        now: u64,
+    ) -> Result<(), ModelError> {
         let e = &p.entry;
         let sealed = e
             .value
@@ -523,14 +556,25 @@ impl Vault {
         let rec = Self::record(p, replaced, TaskStatus::Done, by, now);
         changes.push(put(rec.id, RecordRef::Task(&rec))?);
         changes.push(Change::DropInbox { id: p.id });
+        if let Some(r) = &rule {
+            changes.push(put(r.id, RecordRef::Rule(r))?);
+        }
         self.write(&changes)?;
         self.apply_add(updated);
         self.tasks.push(rec);
+        self.rules.extend(rule);
         Ok(())
     }
 
-    fn rule_covers(&self, e: &Entry) -> bool {
+    fn project_id(&self, path: &[String]) -> Option<RowId> {
+        self.find(path).ok().map(|p| p.id)
+    }
+
+    fn rule_covers(&self, e: &Entry, now: u64) -> bool {
         let (Some(site), Some(program)) = (&e.site, &e.program) else {
+            return false;
+        };
+        let Some(project) = self.project_id(&e.project) else {
             return false;
         };
         e.kind == TaskKind::Add
@@ -538,23 +582,38 @@ impl Vault {
                 &r.site == site
                     && &r.program == program
                     && r.agent == e.agent
-                    && r.project == e.project
+                    && r.project == project
+                    && r.env == e.env
+                    && now < r.expires
             })
             && e.names.iter().all(|n| self.is_new(&e.project, n))
             && self.check_target(&e.project, e.env).is_ok()
     }
 
     fn try_rule(&mut self, p: Pending, now: u64) -> Result<bool, ModelError> {
-        if expired(p.entry.created, now) || !self.rule_covers(&p.entry) {
+        if expired(p.entry.created, now) || !self.rule_covers(&p.entry, now) {
             return Ok(false);
         }
-        self.save(&p, DecidedBy::Rule, now)?;
+        self.save(&p, DecidedBy::Rule, None, now)?;
         Ok(true)
     }
 
-    /// Drop damaged entries, expire old ones and apply rules. `true` if anything changed.
-    pub fn sweep(&mut self, now: u64) -> Result<bool, ModelError> {
+    /// Drop damaged entries and expired rules, expire old entries, and apply
+    /// rules to the entries the app vouches for. `true` if anything changed.
+    pub fn sweep(&mut self, now: u64, vouched: &Vouched) -> Result<bool, ModelError> {
         let mut changed = false;
+        let stale: Vec<RowId> = self
+            .rules
+            .iter()
+            .filter(|r| now >= r.expires)
+            .map(|r| r.id)
+            .collect();
+        if !stale.is_empty() {
+            let drops: Vec<Change> = stale.iter().map(|&id| Change::Delete { id }).collect();
+            self.write(&drops)?;
+            self.rules.retain(|r| !stale.contains(&r.id));
+            changed = true;
+        }
         for row in self.store.inbox_list()? {
             let Some(p) = self.open_row(&row) else {
                 // Sealed to another key or damaged: never opened, never shown.
@@ -568,7 +627,7 @@ impl Vault {
             } else if expired(p.entry.created, now) {
                 self.close(&p, TaskStatus::Expired, DecidedBy::Expiry, now)?;
                 changed = true;
-            } else {
+            } else if vouched.contains(&digest(&p.blob)) {
                 changed |= self.try_rule(p, now)?;
             }
         }
@@ -603,40 +662,54 @@ impl Vault {
             return Err(ModelError::NothingToApprove);
         }
         self.check_target(&p.entry.project, p.entry.env)?;
-        if shown != Some(fingerprint(&p.blob, &self.replaced_now(&p.entry)).as_str()) {
+        if shown != Some(self.fingerprint_of(&p).as_str()) {
             return Err(ModelError::Changed);
         }
-        if always_allow && Self::can_rule(&p.entry) {
-            self.add_rule(&p.entry, now)?;
-        }
-        self.save(&p, DecidedBy::You, now)
+        let rule = if always_allow && Self::can_rule(&p.entry) {
+            self.new_rule(&p.entry, now)
+        } else {
+            None
+        };
+        self.save(&p, DecidedBy::You, rule, now)
+    }
+
+    fn fingerprint_of(&self, p: &Pending) -> String {
+        fingerprint(
+            &p.blob,
+            self.project_id(&p.entry.project),
+            &self.replaced_now(&p.entry),
+        )
     }
 
     fn can_rule(e: &Entry) -> bool {
         e.kind == TaskKind::Add && e.site.is_some() && e.program.is_some()
     }
 
-    fn add_rule(&mut self, e: &Entry, now: u64) -> Result<(), ModelError> {
+    /// The rule an approval with "always allow" makes, unless a live one
+    /// already covers the same scope.
+    fn new_rule(&self, e: &Entry, now: u64) -> Option<RuleRec> {
         let (Some(site), Some(program)) = (&e.site, &e.program) else {
-            return Ok(());
+            return None;
         };
+        let project = self.project_id(&e.project)?;
         let exists = self.rules.iter().any(|r| {
-            &r.site == site && &r.program == program && r.agent == e.agent && r.project == e.project
+            &r.site == site
+                && &r.program == program
+                && r.agent == e.agent
+                && r.project == project
+                && r.env == e.env
+                && now < r.expires
         });
-        if exists {
-            return Ok(());
-        }
-        let rec = RuleRec {
+        (!exists).then(|| RuleRec {
             id: crypto::random_id(),
             agent: e.agent.clone(),
             program: program.clone(),
             site: site.clone(),
-            project: e.project.clone(),
+            project,
+            env: e.env,
             created: now,
-        };
-        self.write(&[put(rec.id, RecordRef::Rule(&rec))?])?;
-        self.rules.push(rec);
-        Ok(())
+            expires: now.saturating_add(RULE_SECS),
+        })
     }
 
     fn summary_of(
@@ -671,7 +744,7 @@ impl Vault {
         let e = &p.entry;
         let status = Self::pending_status(e, now);
         let replaces = self.replaced_now(e);
-        let fingerprint = (status == TaskStatus::NeedsYou).then(|| fingerprint(&p.blob, &replaces));
+        let fingerprint = (status == TaskStatus::NeedsYou).then(|| self.fingerprint_of(p));
         TaskDetail {
             summary: Self::summary_of(
                 &p.id, &e.names, &e.project, e.env, &e.agent, status, e.created,
@@ -766,10 +839,11 @@ impl Vault {
                     RuleView {
                         id: agent::task_hex(&r.id),
                         site: r.site.clone(),
-                        target: r.project.join(" / "),
+                        target: destination(&self.path_of(r.project), r.env),
                         agent: r.agent.clone(),
                         program: r.program.clone(),
                         since: iso(r.created),
+                        until: iso(r.expires),
                     },
                 )
             })

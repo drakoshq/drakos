@@ -404,7 +404,10 @@ impl AgentDesk {
                     return err(ErrorCode::Locked);
                 };
                 match tasks::submit_locked(&store, &pin, &sub, value, now) {
-                    Ok(id) => id,
+                    Ok((id, digest)) => {
+                        s.vouch(digest);
+                        id
+                    }
                     Err(VaultError::Corrupt) => return err(ErrorCode::Locked),
                     Err(_) => return err(ErrorCode::Failed),
                 }
