@@ -103,6 +103,7 @@ main{flex:1;min-width:0;padding:24px 28px;position:relative}
 .db{padding:20px;flex:1 1 auto;min-height:0;overflow-y:auto}.df{display:flex;flex:none;justify-content:flex-end;gap:8px;padding:14px 20px;border-top:1px solid var(--line)}
 .toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);height:36px;padding:0 14px;border-radius:10px;background:var(--text);color:var(--ontext);display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;box-shadow:0 10px 30px var(--shadow)}
 .toast .x{color:var(--g800)}
+.toast.err svg{color:var(--bad)}
 /* misc */
 .tile{width:28px;height:28px;border-radius:7px;background:var(--g100);border:1px solid var(--line2);display:grid;place-items:center;font-size:12px;font-weight:600;color:var(--muted);flex:none}
 .tile.lg{width:44px;height:44px;border-radius:10px;font-size:18px}

@@ -170,7 +170,7 @@ function LoginsSide({ view, filter }: { view: LoginsView; filter?: LoginFilter }
             try {
               await backend.deleteLoginFolder(name);
             } catch (e) {
-              toast(e instanceof Error ? e.message : "Couldn't delete");
+              toast.error(e instanceof Error ? e.message : "Couldn't delete");
               return;
             }
             invalidate();

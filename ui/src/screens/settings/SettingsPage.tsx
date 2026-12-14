@@ -111,7 +111,7 @@ function Security() {
             try {
               if ((await backend.saveEmergencyKit()) === "saved") toast("Saved Emergency Kit");
             } catch (e) {
-              toast(e instanceof Error ? e.message : "Couldn't save");
+              toast.error(e instanceof Error ? e.message : "Couldn't save");
             }
           }}
         >
@@ -155,7 +155,7 @@ function SetupCommand() {
       await navigator.clipboard.writeText(await backend.copySetupCommand(agent));
       toast("Copied setup command");
     } catch {
-      toast("Couldn't copy");
+      toast.error("Couldn't copy");
     }
   };
   return (

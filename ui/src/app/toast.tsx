@@ -1,31 +1,49 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "../components/Icon";
 
-type Show = (text: string, detail?: string) => void;
-const ToastContext = createContext<Show>(() => {});
+/** A confirmation (`toast("Copied")`) or an error (`toast.error("Couldn't copy")`). */
+type Show = ((text: string, detail?: string) => void) & { error(text: string, detail?: string): void };
+type Toast = { text: string; detail?: string; error: boolean; n: number };
+
+const ToastContext = createContext<Show>(Object.assign(() => {}, { error: () => {} }));
+
+const SHOW_MS = 4000;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [toast, setToast] = useState<{ text: string; detail?: string; n: number } | null>(null);
-  const timer = useRef<number | undefined>(undefined);
-  const show = useCallback<Show>((text, detail) => {
-    setToast((t) => ({ text, detail, n: (t?.n ?? 0) + 1 }));
+  const [toast, setToast] = useState<Toast | null>(null);
+  const push = useCallback((text: string, detail: string | undefined, error: boolean) => {
+    setToast((t) => ({ text, detail, error, n: (t?.n ?? 0) + 1 }));
   }, []);
+  const show = useMemo<Show>(
+    () => Object.assign((text: string, detail?: string) => push(text, detail, false), { error: (text: string, detail?: string) => push(text, detail, true) }),
+    [push],
+  );
+  // Each toast clears only itself: an older toast's timer can't take down a
+  // newer one that replaced it.
   useEffect(() => {
     if (!toast) return;
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setToast(null), 4000);
-    return () => window.clearTimeout(timer.current);
+    const n = toast.n;
+    const timer = window.setTimeout(() => setToast((t) => (t?.n === n ? null : t)), SHOW_MS);
+    return () => window.clearTimeout(timer);
   }, [toast]);
+  const body = (t: Toast) => (
+    <div className={`toast${t.error ? " err" : ""}`} key={t.n}>
+      <Icon name={t.error ? "alert" : "check"} size={14} />
+      {t.text}
+      {t.detail && <span className="x">{t.detail}</span>}
+    </div>
+  );
   return (
     <ToastContext.Provider value={show}>
       {children}
-      {toast && (
-        <div className="toast" role="status" key={toast.n}>
-          <Icon name="check" size={14} />
-          {toast.text}
-          {toast.detail && <span className="x">{toast.detail}</span>}
-        </div>
-      )}
+      {/* Both live regions stay mounted so screen readers hear what's put in
+          them: confirmations politely, errors at once. */}
+      <div role="status" aria-live="polite" aria-atomic="true">
+        {toast && !toast.error && body(toast)}
+      </div>
+      <div role="alert" aria-atomic="true">
+        {toast?.error && body(toast)}
+      </div>
     </ToastContext.Provider>
   );
 }

@@ -70,7 +70,7 @@ export function SecretPanel({
       const value = await backend.reveal(project, name, env);
       if (current.current === askedFor) setRevealed({ env, value });
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Couldn't reveal");
+      toast.error(e instanceof Error ? e.message : "Couldn't reveal");
     }
   }
 
@@ -79,7 +79,7 @@ export function SecretPanel({
       const { clearsInSeconds } = await backend.copySecret(project, name, env);
       toast(`Copied ${name}`, `· clears in ${clearsInSeconds}s`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Couldn't copy");
+      toast.error(e instanceof Error ? e.message : "Couldn't copy");
     }
   }
 
@@ -186,7 +186,7 @@ export function SecretPanel({
                             }
                             toast("Restored", `· ${old.map((v) => v.env).join(", ")}`);
                           } catch (e) {
-                            toast(e instanceof Error ? e.message : "Couldn't restore");
+                            toast.error(e instanceof Error ? e.message : "Couldn't restore");
                           } finally {
                             // A shown value is the old version now; and any restore
                             // that did land must show, even if a later one failed.
@@ -216,7 +216,7 @@ export function SecretPanel({
             try {
               await backend.deleteSecret(project, name);
             } catch (e) {
-              toast(e instanceof Error ? e.message : "Couldn't delete");
+              toast.error(e instanceof Error ? e.message : "Couldn't delete");
               return;
             }
             onClose();

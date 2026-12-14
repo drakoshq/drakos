@@ -269,7 +269,7 @@ function ProjectsSide({ active }: { active: string }) {
             try {
               await backend.deleteProject(path);
             } catch (e) {
-              toast(e instanceof Error ? e.message : "Couldn't delete");
+              toast.error(e instanceof Error ? e.message : "Couldn't delete");
               return;
             }
             invalidate();

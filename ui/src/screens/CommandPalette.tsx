@@ -62,7 +62,7 @@ export function CommandPalette({ path, onClose }: { path: string[]; onClose(): v
         const { clearsInSeconds } = await backend.copySecret(p, name, env);
         toast(`Copied ${name}`, `· clears in ${clearsInSeconds}s`);
       } catch {
-        toast(`Couldn't copy ${name}`);
+        toast.error(`Couldn't copy ${name}`);
       }
     } else if (row.kind === "login") {
       navigate({ name: "logins", loginId: row.hit.loginId });

@@ -115,7 +115,7 @@ export function LoginDialog({
       const message = e instanceof Error ? e.message : "Couldn't save";
       const k = fieldFor(message);
       if (k) setErrors({ [k]: message });
-      else toast(message);
+      else toast.error(message);
     } finally {
       saving_.current = false;
       setSaving(false);

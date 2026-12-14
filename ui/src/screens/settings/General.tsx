@@ -47,10 +47,10 @@ export function General() {
     try {
       if ((await backend.exportBackup()) === "saved") toast("Backed up");
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Couldn't back up");
+      toast.error(e instanceof Error ? e.message : "Couldn't back up");
     }
   };
-  const save = (patch: Parameters<typeof update>[0]) => void update(patch).catch(() => toast("Couldn't save"));
+  const save = (patch: Parameters<typeof update>[0]) => void update(patch).catch(() => toast.error("Couldn't save"));
 
   return (
     <>
@@ -75,7 +75,7 @@ export function General() {
         </div>
       </SetRow>
       <SetRow title="Vault file" sub={file?.path ?? " "}>
-        <Button onClick={() => void backend.showVaultFile().catch(() => toast("Couldn't open the folder"))}>Show</Button>
+        <Button onClick={() => void backend.showVaultFile().catch(() => toast.error("Couldn't open the folder"))}>Show</Button>
       </SetRow>
       <SetRow title="Back up" sub="Save a copy of the encrypted vault">
         <Button icon="download" onClick={() => void backUp()}>

@@ -84,7 +84,7 @@ export function LoginView({ login, filter }: { login: LoginDetail; filter?: Logi
     };
   }, [revealed]);
 
-  const fail = (e: unknown, what: string) => toast(e instanceof Error ? e.message : what);
+  const fail = (e: unknown, what: string) => toast.error(e instanceof Error ? e.message : what);
 
   async function reveal() {
     const askedFor = login.id;

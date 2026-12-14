@@ -139,7 +139,7 @@ function Side({ task, onDecided }: { task: Task; onDecided(): void }) {
     try {
       await backend.decideTask(task.id, d, always && task.canAlwaysAllow, task.fingerprint);
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Couldn't do that");
+      toast.error(e instanceof Error ? e.message : "Couldn't do that");
     }
     onDecided();
   };

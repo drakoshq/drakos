@@ -48,7 +48,7 @@ type Editing = { mode: "create"; draft: ThemeDraft } | { mode: "edit"; id: strin
 export function Appearance() {
   const { prefs, update, themes, store } = usePrefs();
   const toast = useToast();
-  const save = (patch: Partial<Prefs>) => update(patch).catch(() => toast("Couldn't save"));
+  const save = (patch: Partial<Prefs>) => update(patch).catch(() => toast.error("Couldn't save"));
   const [editing, setEditing] = useState<Editing | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -64,7 +64,7 @@ export function Appearance() {
 
   const addTheme = (d: ThemeDraft) => {
     const now = latest.current.prefs;
-    if (now.customThemes.length >= MAX_CUSTOM_THEMES) return toast(`Up to ${MAX_CUSTOM_THEMES} themes`);
+    if (now.customThemes.length >= MAX_CUSTOM_THEMES) return toast.error(`Up to ${MAX_CUSTOM_THEMES} themes`);
     const c: CustomThemePref = { id: newId(), name: d.name, accent: d.accent, tint: d.tint };
     void save({ customThemes: [...now.customThemes, c], theme: `custom:${c.id}` });
   };
@@ -86,7 +86,7 @@ export function Appearance() {
     try {
       if ((await store.exportTheme(t.id)) === "saved") toast(`Exported ${t.name}`);
     } catch {
-      toast("Couldn't export");
+      toast.error("Couldn't export");
     }
   };
 
@@ -94,7 +94,7 @@ export function Appearance() {
     if (fileRef.current) fileRef.current.value = "";
     if (!f) return;
     const parsed = f.size > MAX_THEME_FILE ? ({ ok: false } as const) : parseThemeFile(await f.text());
-    if (!parsed.ok) return toast("Not a Drakos theme");
+    if (!parsed.ok) return toast.error("Not a Drakos theme");
     addTheme({ name: freeName(parsed.name, latest.current.names), accent: parsed.accent, tint: parsed.tint });
   };
   const schemeRadio = useRadioGroup(

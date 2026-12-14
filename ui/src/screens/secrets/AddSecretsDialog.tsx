@@ -81,7 +81,7 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
         added = 1;
       }
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Couldn't save");
+      toast.error(e instanceof Error ? e.message : "Couldn't save");
       return;
     } finally {
       // Cleared on failure too, so the user can try again.
