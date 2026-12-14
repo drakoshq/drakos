@@ -256,11 +256,11 @@ mod tests {
             .unwrap_or_default()
     }
 
+    // These two use the real system clipboard, so a plain `cargo test` on a
+    // developer's machine would overwrite what they copied. CI runs them on
+    // Windows with `cargo test -p drakos-platform -- --ignored clipboard::`.
     #[test]
-    #[cfg_attr(
-        not(windows),
-        ignore = "needs a desktop clipboard; runs on Windows CI and locally"
-    )]
+    #[ignore = "uses the real clipboard: CI runs it (cargo test -p drakos-platform -- --ignored clipboard::)"]
     fn copy_then_clear_only_if_unchanged() {
         let _turn = turn();
         let clip = Clipboard::new();
@@ -329,6 +329,7 @@ mod tests {
     /// waits for it, then still happens.
     #[test]
     #[cfg(windows)]
+    #[ignore = "uses the real clipboard: CI runs it (cargo test -p drakos-platform -- --ignored clipboard::)"]
     #[allow(unsafe_code)]
     fn a_busy_clipboard_is_cleared_once_free() {
         let _turn = turn();
