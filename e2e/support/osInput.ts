@@ -20,9 +20,17 @@ export interface Point {
 const win = process.platform === "win32";
 const ps1 = path.join(import.meta.dirname, "win-input.ps1");
 
+/** Longest one OS-input step may take. `xdotool search --sync` waits for a
+ *  window forever, and spawnSync blocks the test's own timers, so a missing
+ *  window would otherwise hang the job instead of failing the test. */
+const STEP_MS = 20_000;
+
 function run(cmd: string, args: string[]): string {
-  const r = spawnSync(cmd, args, { encoding: "utf8" });
-  if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed: ${r.stderr || r.error}`);
+  const r = spawnSync(cmd, args, { encoding: "utf8", timeout: STEP_MS, killSignal: "SIGKILL" });
+  if (r.error || r.signal || r.status !== 0) {
+    const why = r.signal ? `timed out after ${STEP_MS / 1000} s` : r.stderr || r.error;
+    throw new Error(`${cmd} ${args.join(" ")} failed: ${why}`);
+  }
   return r.stdout.trim();
 }
 

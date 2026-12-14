@@ -253,6 +253,10 @@ pub fn load_or_init(path: &Path) -> (Prefs, bool) {
 
 /// Strict check for preferences sent by the UI. Nothing is silently fixed.
 pub fn validate(p: &Prefs) -> bool {
+    // The count first: a huge list is refused before any per-theme work.
+    if p.custom_themes.len() > MAX_CUSTOM_THEMES {
+        return false;
+    }
     let mut seen: Vec<CustomTheme> = Vec::new();
     for t in &p.custom_themes {
         if !theme_ok(t, &seen) {

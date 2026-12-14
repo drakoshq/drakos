@@ -4,6 +4,8 @@
 # the summary at the end says which steps failed.
 #   scripts/check.sh            everything
 #   PW_PORT=4391 scripts/check.sh   use your own preview port (parallel checkouts)
+# Needs: Rust (rust-toolchain.toml), Node with `npm ci` done, and Python 3 with
+# PyYAML for the workflow check (`python -m pip install pyyaml`).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p target/check
@@ -21,6 +23,11 @@ step ui-unit      npm test -w ui
 step ui-build     npm run build -w ui
 step ui-screens   npm run test:screens -w ui
 step e2e-types    npx tsc --noEmit -p e2e
-step workflows    python -c "import sys, yaml; [yaml.safe_load(open(f, encoding=\"utf-8\")) for f in sys.argv[1:]]" .github/workflows/*.yml
+step workflows    python -c "import sys
+try:
+    import yaml
+except ImportError:
+    sys.exit('PyYAML is missing: python -m pip install pyyaml')
+[yaml.safe_load(open(f, encoding='utf-8')) for f in sys.argv[1:]]" .github/workflows/*.yml
 step hygiene      bash scripts/repo-hygiene.sh "${CHECK_BASE:-origin/main}"
 if [ ${#failed[@]} -eq 0 ]; then echo "all checks passed"; else echo "failed: ${failed[*]}"; exit 1; fi

@@ -128,22 +128,26 @@ async fn oversized_length_closes_without_allocating() {
     let endpoint = start("oversized_length").await;
     let mut raw = connect_raw(&endpoint).await.unwrap();
     raw.write_all(&u32::MAX.to_le_bytes()).await.unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(1), async {
+    let (resp, rest, end) = tokio::time::timeout(Duration::from_secs(1), async {
         let resp = read_response(&mut raw).await;
         let mut rest = Vec::new();
-        let n = raw.read_to_end(&mut rest).await.unwrap_or(0);
-        (resp, n)
+        let end = raw.read_to_end(&mut rest).await.map_err(|e| e.kind());
+        (resp, rest, end)
     })
     .await
     .expect("server answered within 1 s");
     assert_eq!(
-        result,
-        (
-            Response::Error {
-                code: ErrorCode::BadRequest
-            },
-            0
-        )
+        resp,
+        Response::Error {
+            code: ErrorCode::BadRequest
+        }
+    );
+    // Nothing after the error, then the connection closed (EOF, or a broken
+    // pipe on Windows).
+    assert!(rest.is_empty(), "{} more bytes", rest.len());
+    assert!(
+        matches!(end, Ok(0) | Err(std::io::ErrorKind::BrokenPipe)),
+        "{end:?}"
     );
     assert!(MAX_FRAME < u32::MAX as usize);
 }
