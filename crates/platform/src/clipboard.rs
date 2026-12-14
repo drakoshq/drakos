@@ -43,6 +43,9 @@ struct Shared {
     cb: Mutex<Option<arboard::Clipboard>>,
     /// The clear for the latest copy. Set while `cb` is held, with the write.
     pending: Mutex<Option<Pending>>,
+    /// The copy the worker is clearing now (past its deadline, maybe waiting
+    /// for a busy clipboard). Quit can still clear it until the worker is done.
+    retiring: Mutex<Option<[u8; 32]>>,
     wake: Condvar,
 }
 
@@ -117,6 +120,9 @@ fn run_worker(shared: &Shared) {
                     }
                     Some(p) => {
                         let want = p.want;
+                        // Handed over under the same lock: never a moment
+                        // when quit can't see this copy.
+                        *lock(&shared.retiring) = Some(want);
                         *pending = None;
                         break want;
                     }
@@ -141,6 +147,10 @@ fn run_worker(shared: &Shared) {
             }
             std::thread::sleep(RETRY_EVERY);
         }
+        let mut retiring = lock(&shared.retiring);
+        if *retiring == Some(want) {
+            *retiring = None;
+        }
     }
 }
 
@@ -150,6 +160,7 @@ impl Clipboard {
             shared: Arc::new(Shared {
                 cb: Mutex::new(None),
                 pending: Mutex::new(None),
+                retiring: Mutex::new(None),
                 wake: Condvar::new(),
             }),
             worker: OnceLock::new(),
@@ -195,15 +206,22 @@ impl Clipboard {
     /// copied stays.
     pub fn clear_now_if_ours(&self) -> Cleared {
         let mut cb = lock(&self.shared.cb);
-        let Some(p) = lock(&self.shared.pending).take() else {
-            return Cleared::NotOurs;
+        // The latest copy: still waiting for its deadline, or past it and
+        // being cleared by the worker (which may be waiting out a busy
+        // clipboard). Only ever cleared if it's still on the clipboard.
+        let want = match lock(&self.shared.pending).take() {
+            Some(p) => p.want,
+            None => match lock(&self.shared.retiring).take() {
+                Some(w) => w,
+                None => return Cleared::NotOurs,
+            },
         };
         let Some(cb) = cb.as_mut() else {
             return Cleared::NotOurs;
         };
         let give_up = Instant::now() + Duration::from_secs(2);
         loop {
-            let outcome = clear_if(cb, &p.want);
+            let outcome = clear_if(cb, &want);
             if outcome != Cleared::Busy || Instant::now() >= give_up {
                 return outcome;
             }
