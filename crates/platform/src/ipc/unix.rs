@@ -171,11 +171,11 @@ pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
     (ppid != 0 && ppid != pid).then_some(ppid)
 }
 
-#[cfg(test)]
+// Linux only: macOS takes its address from confstr, not the environment.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_address_ignores_the_environment() {
         let before = user_addr().unwrap().socket;

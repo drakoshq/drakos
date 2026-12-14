@@ -143,9 +143,13 @@ mod tests {
         assert!(sddl.starts_with("D:P"), "{sddl}");
         let aces: Vec<&str> = sddl[3..].split(')').filter(|a| !a.is_empty()).collect();
         assert_eq!(aces.len(), 2, "{sddl}");
+        // The SDDL writer shortens well-known accounts: the built-in
+        // Administrator (RID 500, as on CI runners) comes out as "LA".
+        let alias = me.ends_with("-500").then_some("LA");
         assert!(
-            aces.iter().any(|a| a.ends_with(&format!(";;;{me}"))),
-            "{sddl}"
+            aces.iter().any(|a| a.ends_with(&format!(";;;{me}"))
+                || alias.is_some_and(|al| a.ends_with(&format!(";;;{al}")))),
+            "{sddl} (user {me})"
         );
         assert!(aces.iter().any(|a| a.ends_with(";;;SY")), "{sddl}");
     }
