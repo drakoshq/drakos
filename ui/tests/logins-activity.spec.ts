@@ -122,6 +122,46 @@ test("agent filter", async ({ page }) => {
   await expect(page.getByRole("row", { name: /STRIPE_SECRET_KEY/ })).toHaveCount(0);
 });
 
+test("a task list that fails to load says so, with a retry", async ({ page }) => {
+  type Stub = { __drakosBackend: { tasks(): Promise<unknown> }; __tasksFail: boolean };
+  await page.evaluate(() => {
+    const w = window as unknown as Stub;
+    const real = w.__drakosBackend.tasks.bind(w.__drakosBackend);
+    w.__tasksFail = true;
+    w.__drakosBackend.tasks = () => (w.__tasksFail ? Promise.reject(new Error("The app isn't answering")) : real());
+  });
+  await page.goto("/#/activity");
+  const failed = page.getByRole("alert").filter({ hasText: "Couldn't load activity" });
+  await expect(failed).toContainText("The app isn't answering");
+  await expect(page.getByText("No tasks")).toHaveCount(0);
+  await page.evaluate(() => ((window as unknown as Stub).__tasksFail = false));
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("row", { name: /STRIPE_SECRET_KEY/ })).toBeVisible();
+  await expect(failed).toHaveCount(0);
+});
+
+test("an agent named All agents is its own filter", async ({ page }) => {
+  await page.evaluate(() => {
+    const b = (window as unknown as { __drakosBackend: { tasks(): Promise<{ tasks: { agentName: string }[] }> } }).__drakosBackend;
+    const real = b.tasks.bind(b);
+    b.tasks = async () => {
+      const list = await real();
+      list.tasks[0]!.agentName = "All agents";
+      return list;
+    };
+  });
+  await page.goto("/#/activity");
+  const all = await page.getByRole("row").count();
+  await page.getByRole("button", { name: "All agents" }).click();
+  await expect(page.getByRole("menuitemradio", { name: "All agents" })).toHaveCount(2);
+  await page.getByRole("menuitemradio", { name: "All agents" }).nth(1).click();
+  // The header and that agent's one task.
+  await expect(page.getByRole("row")).toHaveCount(2);
+  await page.getByRole("button", { name: "All agents" }).click();
+  await page.getByRole("menuitemradio", { name: "All agents" }).first().click();
+  await expect(page.getByRole("row")).toHaveCount(all);
+});
+
 test("unknown task falls back to activity", async ({ page }) => {
   await page.goto("/#/task/nope");
   await expect(page.getByRole("heading", { name: "Activity" })).toBeVisible();
