@@ -65,9 +65,15 @@ function body(page: Page) {
 function useSettings() {
   const backend = useBackend();
   const { invalidate } = useApp();
+  const toast = useToast();
   const settings = useData(() => backend.settings(), []);
+  // Controls show what was saved: on a refusal they re-read it, and say so.
   const set = async <K extends keyof Settings>(k: K, v: Settings[K]) => {
-    await backend.updateSetting(k, v);
+    try {
+      await backend.updateSetting(k, v);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Couldn't save");
+    }
     invalidate();
   };
   return { settings, set };
@@ -256,7 +262,11 @@ function Agents() {
               variant="ghost"
               aria-label={`Remove ${rule}`}
               onClick={async () => {
-                await backend.removeAlwaysAllowed(r.id);
+                try {
+                  await backend.removeAlwaysAllowed(r.id);
+                } catch (e) {
+                  toast.error(e instanceof Error ? e.message : "Couldn't remove");
+                }
                 invalidate();
               }}
             >

@@ -74,6 +74,9 @@ export function themeVars(theme: ThemeDef, scheme: Scheme, contrast: number): Re
     for (const k of CONTRAST_GREYS) v[k] = blend(v[k]!, toward, t);
   }
   Object.assign(v, STATUS[scheme]);
+  // Text on the accent (selected text): white, as the built-ins have it,
+  // unless the accent is too light for white to read (a white custom accent).
+  v.onacc = contrastRatio(acc, "#ffffff") >= 3 ? "#ffffff" : "#000000";
   if (scheme === "dark") {
     Object.assign(v, {
       acc, link: theme.dark.link, ring: acc + "40", ontext: v.bg200!, phover: "#ffffff",

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useLayer } from "../../app/layers";
 import { useToast } from "../../app/toast";
@@ -42,33 +42,36 @@ export function SecretPanel({
   const [deleting, setDeleting] = useState(false);
   const detail = useData(() => backend.secretDetail(project, name), [project.join("/"), name]);
   const [revealed, setRevealed] = useState<{ env: EnvName; value: string } | null>(null);
-  const timer = useRef<number | undefined>(undefined);
   useLayer(onClose, true);
 
-  // A revealed value hides after 20 s or when the window loses focus.
+  // Hiding also cancels a reveal still on its way: its answer is dropped.
+  const revealSeq = useRef(0);
+  const hide = useCallback(() => {
+    revealSeq.current += 1;
+    setRevealed(null);
+  }, []);
+  // A revealed value hides after 20 s or when the window loses focus, and a
+  // blur while a reveal is pending stops it showing at all.
+  useEffect(() => {
+    window.addEventListener("blur", hide);
+    return () => window.removeEventListener("blur", hide);
+  }, [hide]);
   useEffect(() => {
     if (!revealed) return;
-    timer.current = window.setTimeout(() => setRevealed(null), REVEAL_MS);
-    const hide = () => setRevealed(null);
-    window.addEventListener("blur", hide);
-    return () => {
-      window.clearTimeout(timer.current);
-      window.removeEventListener("blur", hide);
-    };
-  }, [revealed]);
+    const t = window.setTimeout(hide, REVEAL_MS);
+    return () => window.clearTimeout(t);
+  }, [revealed, hide]);
 
   // A reveal answers for the secret it was asked about: one that comes back
   // after the selection changed is dropped, not shown on the new secret.
   const identity = `${project.join("/")}:${name}`;
-  const current = useRef(identity);
-  current.current = identity;
-  useEffect(() => setRevealed(null), [identity]);
+  useEffect(() => hide(), [identity, hide]);
 
   async function reveal(env: EnvName) {
-    const askedFor = identity;
+    const seq = ++revealSeq.current;
     try {
       const value = await backend.reveal(project, name, env);
-      if (current.current === askedFor) setRevealed({ env, value });
+      if (seq === revealSeq.current && document.hasFocus()) setRevealed({ env, value });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Couldn't reveal");
     }
@@ -133,7 +136,7 @@ export function SecretPanel({
                     {revealed?.env === env ? <span className="ellipsis" style={{ fontVariantNumeric: "normal" }}>{revealed.value}</span> : <span className="mask">••••••••••••</span>}
                     <span className="row">
                       {revealed?.env === env ? (
-                        <IconButton small icon="eyeoff" label={`Hide ${env}`} onClick={() => setRevealed(null)} />
+                        <IconButton small icon="eyeoff" label={`Hide ${env}`} onClick={hide} />
                       ) : (
                         <IconButton small icon="eye" label={`Reveal ${env}`} onClick={() => void reveal(env)} />
                       )}
@@ -190,7 +193,7 @@ export function SecretPanel({
                           } finally {
                             // A shown value is the old version now; and any restore
                             // that did land must show, even if a later one failed.
-                            setRevealed(null);
+                            hide();
                             if (done > 0) invalidate();
                           }
                         }}

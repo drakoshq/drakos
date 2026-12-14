@@ -92,3 +92,12 @@ test("at the smallest window every result can be reached", async ({ page }) => {
   const row = (await last.boundingBox())!;
   expect(row.y + row.height).toBeLessThanOrEqual(list.y + list.height + 1);
 });
+
+test("the search field shows keyboard focus", async ({ page }) => {
+  await unlock(page);
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Search" });
+  await expect(palette.getByRole("combobox")).toBeFocused();
+  const ring = await palette.locator(".row:has(.pinput)").evaluate((el) => getComputedStyle(el).boxShadow);
+  expect(ring).not.toBe("none");
+});

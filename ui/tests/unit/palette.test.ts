@@ -103,6 +103,23 @@ describe("custom themes", () => {
   });
 });
 
+test("selected text stays readable on any accent", () => {
+  for (const accent of ["#ffffff", "#f5f5a0", "#0071f6", "#808080", "#000000"]) {
+    for (const scheme of ["dark", "light"] as const) {
+      const v = themeVars(customTheme("c3", "Any", accent, 50), scheme, 100);
+      expect(contrastRatio(v.acc!, v.onacc!), `${accent} ${scheme}`).toBeGreaterThanOrEqual(3);
+    }
+  }
+  expect(themeVars(customTheme("c4", "White", "#ffffff", 50), "dark", 100).onacc).toBe("#000000");
+  expect(themeVars(BUILTIN_THEMES[0]!, "dark", 100).onacc).toBe("#ffffff");
+  for (const t of BUILTIN_THEMES) {
+    for (const scheme of ["dark", "light"] as const) {
+      const v = themeVars(t, scheme, 100);
+      expect(contrastRatio(v.acc!, v.onacc!), `${t.id} ${scheme}`).toBeGreaterThanOrEqual(3);
+    }
+  }
+});
+
 test("contrastRatio is WCAG", () => {
   expect(contrastRatio("#000000", "#ffffff")).toBeCloseTo(21, 1);
   expect(contrastRatio("#777777", "#ffffff")).toBeCloseTo(4.48, 1);

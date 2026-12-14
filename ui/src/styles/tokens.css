@@ -18,7 +18,7 @@ body{background:var(--bg200);font-family:'Geist',system-ui,sans-serif;font-varia
 .h16{font-size:16px;line-height:24px;font-weight:600;letter-spacing:-.01em}
 .l14{font-size:14px;line-height:20px}.l14s{font-size:14px;line-height:20px;font-weight:500}
 .l13{font-size:13px;line-height:16px}.l12{font-size:12px;line-height:16px;font-weight:500;text-transform:uppercase;letter-spacing:.04em}
-.muted{color:var(--muted)}.dim{color:var(--dim)}.faint{color:var(--faint)}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.blue{color:var(--link)}a,.link{color:var(--link)}::selection{background:var(--acc);color:#fff}
+.muted{color:var(--muted)}.dim{color:var(--dim)}.faint{color:var(--faint)}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.blue{color:var(--link)}a,.link{color:var(--link)}::selection{background:var(--acc);color:var(--onacc,#fff)}
 .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .ic.s{width:14px;height:14px}.ic.l{width:20px;height:20px}
 .row{display:flex;align-items:center}.gap4{gap:4px}.gap6{gap:6px}.gap8{gap:8px}.gap12{gap:12px}.grow{flex:1}

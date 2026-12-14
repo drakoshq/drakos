@@ -58,11 +58,12 @@ export function SecretsPage({ project }: { project: string[] }) {
   }, [pendingSecret, key, clearPendingSecret]);
 
   useEffect(() => {
-    if (pendingAdd && pendingAdd.join("/") === key) {
-      setAdding({ mode: "one", env });
-      clearPendingAdd();
-    }
-  }, [pendingAdd, key, env, clearPendingAdd]);
+    if (!pendingAdd || pendingAdd.join("/") !== key || !fresh) return;
+    // A remembered project may be gone (deleted, or the vault is empty):
+    // there's nothing to add to.
+    if (exists) setAdding({ mode: "one", env });
+    clearPendingAdd();
+  }, [pendingAdd, key, env, clearPendingAdd, fresh, exists]);
 
   const title = project[project.length - 1] ?? "";
   const empty = view && view.own.length === 0 && view.inherited.secrets.length === 0;
@@ -332,8 +333,12 @@ function Row({ s, env, project, showValue, selected, inherited, onOpen }: { s: S
   const toast = useToast();
   const [more, setMore] = useState(false);
   const copy = async () => {
-    const { clearsInSeconds } = await backend.copySecret(project, s.name, env);
-    toast(`Copied ${s.name}`, `· clears in ${clearsInSeconds}s`);
+    try {
+      const { clearsInSeconds } = await backend.copySecret(project, s.name, env);
+      toast(`Copied ${s.name}`, `· clears in ${clearsInSeconds}s`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : `Couldn't copy ${s.name}`);
+    }
   };
   return (
     <tr

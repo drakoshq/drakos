@@ -28,8 +28,15 @@ export function Profile() {
   const [picture, setPicture] = useState<string | null>(null);
   const [errors, setErrors] = useState<Errors>({});
 
-  const show = (p: ProfileData | null) => {
+  // The latest profile the vault confirmed, read when a save starts (not the
+  // one captured by the render that queued it).
+  const savedNow = useRef<ProfileData | null | undefined>(undefined);
+  const keep = (p: ProfileData | null) => {
+    savedNow.current = p;
     setSaved(p);
+  };
+  const show = (p: ProfileData | null) => {
+    keep(p);
     if (!p) return;
     setFullName(p.fullName);
     setUsername(p.username);
@@ -50,17 +57,26 @@ export function Profile() {
   type Field = keyof ProfileData;
   // The "@" is drawn in front of the field; one typed there isn't part of the name.
   const typedUsername = () => username.trim().replace(/^@/, "");
+  const drafts = useRef({ fullName, username: "", picture });
+  drafts.current = { fullName, username: typedUsername(), picture };
 
   /**
    * Saves one field: the others keep their saved values, so a bad draft in one
    * field never blocks another. With no profile yet, nothing is saved until both
    * the name and the username are filled in; a picture waits for them.
    */
-  const save = async <K extends Field>(field: K, value: ProfileData[K]) => {
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  // One save at a time, each built on the profile as the one before left it:
+  // a slow picture upload can't write back a name changed meanwhile.
+  const save = <K extends Field>(field: K, value: ProfileData[K]) => {
+    const run = queue.current.then(() => saveNow(field, value));
+    queue.current = run.catch(() => {});
+    return run;
+  };
+  const saveNow = async <K extends Field>(field: K, value: ProfileData[K]) => {
+    const saved = savedNow.current;
     if (saved === undefined) return;
-    const next: ProfileData = saved
-      ? { ...saved, [field]: value }
-      : { fullName, username: typedUsername(), picture, [field]: value };
+    const next: ProfileData = saved ? { ...saved, [field]: value } : { ...drafts.current, [field]: value };
     if (!saved && (!next.fullName.trim() || !next.username.trim())) return;
     if (saved && next[field] === saved[field]) return setErrors((e) => ({ ...e, [field]: undefined }));
     try {
@@ -71,7 +87,7 @@ export function Profile() {
     const p = await backend.profile();
     if (saved && p) {
       // Only the saved field takes the vault's (normalised) value: the others may hold drafts.
-      setSaved(p);
+      keep(p);
       if (field === "fullName") setFullName(p.fullName);
       if (field === "username") setUsername(p.username);
       setErrors((e) => ({ ...e, [field]: undefined }));
@@ -82,19 +98,26 @@ export function Profile() {
     invalidate();
   };
 
+  // The newest picture action wins: a file still being read is dropped once
+  // another is chosen or the picture is removed.
+  const pictureSeq = useRef(0);
   const choose = async (f: File | undefined) => {
     if (!f) return;
+    const seq = ++pictureSeq.current;
     let url: string;
     try {
       url = await shrinkPicture(f);
     } catch (e) {
-      return setErrors({ picture: e instanceof Error ? e.message : "Couldn't read that file" });
+      if (seq === pictureSeq.current) setErrors({ picture: e instanceof Error ? e.message : "Couldn't read that file" });
+      return;
     }
+    if (seq !== pictureSeq.current) return;
     setErrors((e) => ({ ...e, picture: undefined }));
     setPicture(url);
     await save("picture", url);
   };
   const remove = async () => {
+    pictureSeq.current += 1;
     setPicture(null);
     await save("picture", null);
   };

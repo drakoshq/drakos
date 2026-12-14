@@ -152,7 +152,10 @@ main{overflow-y:auto}
 .lrow:hover{background:var(--hover)}
 .card.l13.dim{color:var(--dim)}
 /* the field box (.input) draws the ring; inner controls must not add a second */
-.input input:focus-visible,.input textarea:focus-visible,.pinput:focus-visible{box-shadow:none}
+.input input:focus-visible,.input textarea:focus-visible{box-shadow:none}
+/* Search's field has no box: its row shows the focus instead */
+.pinput:focus-visible{box-shadow:none}
+.palette>.row:has(.pinput:focus-visible){box-shadow:inset 0 -2px 0 var(--acc)}
 /* appearance */
 .schemes{display:flex;gap:12px;align-items:stretch}
 .scard{flex:1;border-radius:12px;padding:8px 8px 10px;background:var(--raised);border:1px solid var(--line2);display:flex;flex-direction:column;gap:9px;align-items:stretch;text-align:center;color:var(--muted)}

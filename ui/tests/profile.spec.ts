@@ -156,7 +156,10 @@ test("picture files", async ({ page }) => {
   await expect(footer(page).locator("img")).toBeVisible();
   expect(await avatarSrc(page)).toMatch(/^data:image\/(webp|jpeg);base64,/);
 
+  // The SVG's avatar is also 256 px: measure only once the tiny one replaced it.
+  const before = await avatarSrc(page);
   await input.setInputFiles({ name: "tiny.png", mimeType: "image/png", buffer: await makeImage(page, 1, 1, "image/png", false) });
+  await expect(footer(page).locator("img")).not.toHaveAttribute("src", before!);
   await expect(page.getByText("That file isn't an image")).toHaveCount(0);
   expect((await measure(page, (await avatarSrc(page))!)).w).toBe(256);
 });
