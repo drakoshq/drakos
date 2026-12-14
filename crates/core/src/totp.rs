@@ -176,7 +176,8 @@ impl Totp {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
             let v = Zeroizing::new(percent_decode(v).ok_or(TotpError::BadKey)?);
             match k.to_ascii_lowercase().as_str() {
-                "secret" => key = Some(base32_decode(&v).ok_or(TotpError::BadKey)?),
+                // Wiped on every way out, including an error further on.
+                "secret" => key = Some(Zeroizing::new(base32_decode(&v).ok_or(TotpError::BadKey)?)),
                 "algorithm" => {
                     alg = match v.to_ascii_uppercase().as_str() {
                         "SHA1" => Algorithm::Sha1,
@@ -190,7 +191,8 @@ impl Totp {
                 _ => {}
             }
         }
-        Totp::new(key.ok_or(TotpError::BadKey)?, alg, digits, period)
+        let mut key = key.ok_or(TotpError::BadKey)?;
+        Totp::new(std::mem::take(&mut *key), alg, digits, period)
     }
 
     pub fn algorithm(&self) -> Algorithm {

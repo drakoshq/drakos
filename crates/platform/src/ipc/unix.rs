@@ -107,10 +107,15 @@ where
         return Err(ServeError::Insecure);
     }
     if addr.socket.exists() {
-        if UnixStream::connect(&addr.socket).await.is_ok() {
-            return Err(ServeError::AlreadyRunning);
+        // Only a socket nobody answers on is stale. Any other failure (out of
+        // file descriptors, say) proves nothing: never unlink a live server.
+        match UnixStream::connect(&addr.socket).await {
+            Ok(_) => return Err(ServeError::AlreadyRunning),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                std::fs::remove_file(&addr.socket)?;
+            }
+            Err(e) => return Err(ServeError::Io(e)),
         }
-        std::fs::remove_file(&addr.socket)?;
     }
     let listener = UnixListener::bind(&addr.socket)?;
     loop {

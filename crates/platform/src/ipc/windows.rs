@@ -508,11 +508,18 @@ mod tests {
         let accept = tokio::spawn(async move {
             server.connect().await.unwrap();
             let mut buf = Vec::new();
-            server.read_to_end(&mut buf).await.unwrap_or(0)
+            let read = server.read_to_end(&mut buf).await.map_err(|e| e.kind());
+            (buf, read)
         });
         let result = connect_with(&addr, |_| Err(ConnectError::ForeignServer)).await;
         assert!(matches!(result, Err(ConnectError::ForeignServer)));
-        assert_eq!(accept.await.unwrap(), 0, "client sent nothing");
+        // Nothing arrived, and the pipe just closed (EOF or a broken pipe).
+        let (buf, read) = accept.await.unwrap();
+        assert!(buf.is_empty(), "client sent {} bytes", buf.len());
+        assert!(
+            matches!(read, Ok(0) | Err(std::io::ErrorKind::BrokenPipe)),
+            "{read:?}"
+        );
     }
 
     #[test]

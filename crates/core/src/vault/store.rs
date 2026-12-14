@@ -500,12 +500,21 @@ impl Store {
         } = self;
         conn.close().map_err(|(_, e)| sql_err(e))?;
         publish_file(&staged.tmp, &staged.dest)?;
-        let conn = Connection::open_with_flags(
+        let opened = Connection::open_with_flags(
             &staged.dest,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .map_err(sql_err)?;
-        pragmas(&conn)?;
+        .map_err(sql_err)
+        .and_then(|conn| pragmas(&conn).map(|()| conn));
+        let conn = match opened {
+            Ok(conn) => conn,
+            Err(e) => {
+                // Never leave a vault whose Secret Key nobody will see: the
+                // name is ours (publish never replaces a file), so remove it.
+                remove_staged(&staged.dest);
+                return Err(e);
+            }
+        };
         drop(staged); // removes the staging name; the vault keeps its own
         Ok(Store {
             conn,

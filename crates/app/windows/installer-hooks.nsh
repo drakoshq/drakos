@@ -55,6 +55,9 @@ Var DrakosExit
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ; First the check that may stop a running `drakos` (an agent's `drakos mcp`).
+  ; Cancelling it aborts the uninstall, so it must come before any change.
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\bin\drakos.exe" "${PRODUCTNAME}"
   ; Take our folder off the user PATH (nothing happens if it isn't there).
   ; An update reinstalls straight after, so it keeps the entry.
   ${If} $UpdateMode <> 1
@@ -62,7 +65,6 @@ Var DrakosExit
     Pop $DrakosExit
     DetailPrint "drakos path remove: $DrakosExit"
   ${EndIf}
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\bin\drakos.exe" "${PRODUCTNAME}"
   Delete "$INSTDIR\bin\drakos.exe"
   RMDir "$INSTDIR\bin"
 !macroend

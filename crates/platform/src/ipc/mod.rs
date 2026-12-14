@@ -242,18 +242,25 @@ where
     S: AsyncRead + Unpin,
     T: serde::de::DeserializeOwned,
 {
+    // A clean end is EOF before any byte of a frame; EOF inside a header or
+    // body is a broken frame.
     let mut header = [0u8; 4];
-    match stream.read_exact(&mut header).await {
+    match stream.read(&mut header[..1]).await {
+        Ok(0) => return Ok(None),
         Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(_) => return Err(ReadError::Io),
     }
+    let truncated = |e: io::Error| match e.kind() {
+        io::ErrorKind::UnexpectedEof => ReadError::Frame,
+        _ => ReadError::Io,
+    };
+    stream
+        .read_exact(&mut header[1..])
+        .await
+        .map_err(truncated)?;
     let len = body_len(header).map_err(|_| ReadError::Frame)?;
     let mut body = vec![0u8; len];
-    stream
-        .read_exact(&mut body)
-        .await
-        .map_err(|_| ReadError::Io)?;
+    stream.read_exact(&mut body).await.map_err(truncated)?;
     decode(&body)
         .map(Some)
         .map_err(|_: FrameError| ReadError::Frame)

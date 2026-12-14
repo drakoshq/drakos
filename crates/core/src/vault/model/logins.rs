@@ -236,13 +236,16 @@ fn normalize_url(raw: &str) -> Result<String, ModelError> {
     if raw.len() > MAX_URL || raw.bytes().any(|b| !b.is_ascii_graphic()) {
         return Err(ModelError::BadUrl);
     }
+    // Only the part before any path, query or fragment can hold a scheme:
+    // `example.com/accounts:user` has a colon in its path.
+    let head = &raw[..raw.find(['/', '?', '#']).unwrap_or(raw.len())];
     let (scheme, rest) = match raw.split_once("://") {
-        Some((s, r)) => (s.to_ascii_lowercase(), r),
-        None if raw.contains(':') && !raw.split(':').nth(1).is_some_and(starts_with_digit) => {
+        Some((s, r)) if !s.contains(['/', '?', '#']) => (s.to_ascii_lowercase(), r),
+        _ if head.contains(':') && !head.split(':').nth(1).is_some_and(starts_with_digit) => {
             // "javascript:…", "mailto:…": a scheme without "//".
             return Err(ModelError::BadUrl);
         }
-        None => ("https".to_string(), raw),
+        _ => ("https".to_string(), raw),
     };
     if scheme != "https" && scheme != "http" {
         return Err(ModelError::BadUrl);
@@ -697,6 +700,25 @@ mod tests {
             "https://localhost:3000"
         );
         assert!(normalize_url("mailto:me@example.com").is_err());
+        assert!(normalize_url("javascript:alert(1)//x").is_err());
+        assert!(normalize_url("javascript:/x").is_err());
+    }
+
+    #[test]
+    fn a_colon_in_the_path_or_query_isnt_a_scheme() {
+        for (raw, want) in [
+            (
+                "example.com/accounts:user",
+                "https://example.com/accounts:user",
+            ),
+            (
+                "https://example.com/accounts:user",
+                "https://example.com/accounts:user",
+            ),
+            ("example.com/?next=a:b", "https://example.com/?next=a:b"),
+        ] {
+            assert_eq!(normalize_url(raw).unwrap(), want, "{raw}");
+        }
     }
 
     #[test]

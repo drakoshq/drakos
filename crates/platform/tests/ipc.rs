@@ -59,6 +59,36 @@ async fn an_answer_too_large_for_a_frame_is_an_error_not_a_hang_up() {
     ));
 }
 
+/// A frame cut short (EOF inside the header or body) is a bad request, not a
+/// clean goodbye. Unix only: a named pipe can't close just its write side.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_truncated_frame_is_a_bad_request() {
+    for (tag, sent) in [
+        ("trunc_header", vec![1u8]),
+        ("trunc_body", {
+            let mut f = 10u32.to_le_bytes().to_vec();
+            f.extend_from_slice(b"abc");
+            f
+        }),
+    ] {
+        let endpoint = start(tag).await;
+        let mut raw = connect_raw(&endpoint).await.unwrap();
+        raw.write_all(&sent).await.unwrap();
+        raw.shutdown().await.unwrap();
+        let resp = tokio::time::timeout(Duration::from_secs(2), read_response(&mut raw))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp,
+            Response::Error {
+                code: ErrorCode::BadRequest
+            },
+            "{tag}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn not_running_is_reported() {
     let endpoint = Endpoint::for_test("not_running_is_reported").unwrap();
