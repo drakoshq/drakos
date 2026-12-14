@@ -19,7 +19,7 @@ step rust-tests   cargo test --workspace
 step ui-types     npm run typecheck -w ui
 step ui-unit      npm test -w ui
 step ui-build     npm run build -w ui
-step ui-screens   npx playwright test -c ui
+step ui-screens   npm run test:screens -w ui
 step e2e-types    npx tsc --noEmit -p e2e
 step hygiene      bash scripts/repo-hygiene.sh "${CHECK_BASE:-origin/main}"
 if [ ${#failed[@]} -eq 0 ]; then echo "all checks passed"; else echo "failed: ${failed[*]}"; exit 1; fi
