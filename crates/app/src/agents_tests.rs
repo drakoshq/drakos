@@ -368,9 +368,13 @@ async fn end_to_end_through_drakos_mcp() {
     assert_eq!(v.task_list(unix_now()).unwrap().counts.needs_you, 1);
     let id = agent::task_id(added["task_id"].as_str().unwrap()).unwrap();
     let d = v.task_detail(&id, unix_now()).unwrap();
-    assert!(
+    // Windows and Linux name the program behind `drakos mcp`. macOS can't yet
+    // (needs proc_pidpath), so there's no verified program and no "always allow".
+    assert_eq!(
         d.program.is_some(),
-        "the OS named the program behind drakos mcp"
+        !cfg!(target_os = "macos"),
+        "program behind drakos mcp: {:?}",
+        d.program
     );
     assert!(!serde_json::to_string(&d).unwrap().contains(VALUE));
 }
