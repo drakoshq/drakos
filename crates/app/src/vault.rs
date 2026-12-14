@@ -400,25 +400,31 @@ impl VaultSession {
     /// The Kit PDF was written to a file (from setup or Settings): it's saved.
     pub fn kit_written(&mut self) {
         self.key_saved_elsewhere = true;
-        // Best effort: if the vault can't record it, the Kit is asked for
-        // again at the next unlock, which is the safe side.
-        let _ = self.confirm_kit();
+        if self.confirm_kit().is_err() {
+            // The PDF is saved, so this run counts it; the vault records it at
+            // the next unlock (until then a restart asks for the Kit again).
+            self.kit_confirm_due = true;
+            self.kit_pending = false;
+        }
     }
 
-    /// Marks the Kit saved, in the vault too (now, or at the next unlock).
+    /// Marks the Kit saved: in the vault now, or at the next unlock if it's
+    /// locked. Nothing changes here unless that's recorded.
     fn confirm_kit(&mut self) -> Result<(), SessionError> {
-        self.kit_pending = false;
         match self.vault.as_mut() {
             Some(v) => {
-                self.kit_confirm_due = false;
                 v.confirm_kit()?;
+                self.kit_confirm_due = false;
             }
             None => self.kit_confirm_due = true,
         }
+        self.kit_pending = false;
         Ok(())
     }
 
-    /// The Secret Key was copied to the clipboard.
+    /// The Secret Key was copied to the clipboard. With the box ticked, that's
+    /// the user's word they saved it; on its own the clipboard (which clears
+    /// itself) isn't a copy, so it doesn't make quitting safe.
     pub fn key_copied(&mut self) {
         self.key_saved_elsewhere = true;
     }
@@ -430,7 +436,7 @@ impl VaultSession {
     /// The only copy of a new vault's Secret Key is in this process: quitting
     /// now would leave a vault nobody can open.
     pub fn key_at_risk(&self) -> bool {
-        self.kit_pending && !self.key_saved_elsewhere && !self.key_in_keychain
+        self.kit_pending && !self.key_in_keychain
     }
 
     /// The new vault's key, for the Emergency Kit screen while it's pending.
@@ -1519,6 +1525,10 @@ mod tests {
             "no keychain and no copy: quitting would lose it"
         );
         assert_eq!(s.pending_kit_key().unwrap().as_deref(), Some(&*sk));
+        // Copied, but the box isn't ticked: the clipboard clears itself, so
+        // quitting still warns.
+        s.key_copied();
+        assert!(s.key_at_risk(), "a clipboard copy alone isn't a saved key");
         // Saved: from now on it's the user's to keep.
         s.kit_written();
         assert!(!s.key_at_risk());
