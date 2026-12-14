@@ -17,13 +17,14 @@ export function General() {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   // The field follows the stored name only while the user hasn't typed past
-  // what was last loaded or submitted: a reload after a rename keeps a newer draft.
+  // what was last loaded or submitted (at first, the empty field): a draft
+  // typed before the name loads, or after a rename, is kept.
   const draft = useRef(name);
   draft.current = name;
-  const shown = useRef<string | null>(null);
+  const shown = useRef("");
   useEffect(() => {
     if (!ws) return;
-    if (shown.current === null || draft.current === shown.current) {
+    if (draft.current === shown.current) {
       setName(ws.vaultName);
       shown.current = ws.vaultName;
     }
@@ -47,10 +48,10 @@ export function General() {
     try {
       if ((await backend.exportBackup()) === "saved") toast("Backed up");
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Couldn't back up");
+      toast.error(e instanceof Error ? e.message : "Couldn't back up");
     }
   };
-  const save = (patch: Parameters<typeof update>[0]) => void update(patch).catch(() => toast("Couldn't save"));
+  const save = (patch: Parameters<typeof update>[0]) => void update(patch).catch(() => toast.error("Couldn't save"));
 
   return (
     <>
@@ -75,7 +76,7 @@ export function General() {
         </div>
       </SetRow>
       <SetRow title="Vault file" sub={file?.path ?? " "}>
-        <Button onClick={() => void backend.showVaultFile().catch(() => toast("Couldn't open the folder"))}>Show</Button>
+        <Button onClick={() => void backend.showVaultFile().catch(() => toast.error("Couldn't open the folder"))}>Show</Button>
       </SetRow>
       <SetRow title="Back up" sub="Save a copy of the encrypted vault">
         <Button icon="download" onClick={() => void backUp()}>

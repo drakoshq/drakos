@@ -27,17 +27,56 @@ fn uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
+/// The socket's folder. It comes from the user id and the OS, never from
+/// environment variables: the app and a CLI started from another shell, an
+/// IDE or an agent may have different `XDG_RUNTIME_DIR` or `TMPDIR`, and they
+/// must find the same address.
 pub(crate) fn user_addr() -> io::Result<Addr> {
-    let base = if cfg!(target_os = "macos") {
-        std::env::var_os("TMPDIR").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+    Ok(Addr::in_dir(user_dir()))
+}
+
+fn fallback_dir() -> PathBuf {
+    PathBuf::from(format!("/tmp/{}-{}", drakos_core::APP_ID, uid()))
+}
+
+/// Linux: the login session's runtime folder (`/run/user/<uid>`, private to
+/// the user) when there is one, else a per-user folder in /tmp.
+#[cfg(not(target_os = "macos"))]
+fn user_dir() -> PathBuf {
+    let run = PathBuf::from(format!("/run/user/{}", uid()));
+    match dir_is_private(&run) {
+        Ok(true) => run.join(drakos_core::APP_ID),
+        _ => fallback_dir(),
+    }
+}
+
+/// macOS: the per-user temporary folder the OS keeps (what `TMPDIR` is set
+/// to at login), asked of the OS rather than read from the environment.
+#[cfg(target_os = "macos")]
+fn user_dir() -> PathBuf {
+    darwin_user_temp_dir().map_or_else(fallback_dir, |d| d.join(drakos_core::APP_ID))
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn darwin_user_temp_dir() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: buf is writable for buf.len() bytes; confstr writes at most that
+    // many, NUL-terminated, and returns the length it needed (0 on error).
+    let n = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
     };
-    let dir = match base {
-        Some(base) if base.is_absolute() => base.join(drakos_core::APP_ID),
-        _ => PathBuf::from(format!("/tmp/{}-{}", drakos_core::APP_ID, uid())),
-    };
-    Ok(Addr::in_dir(dir))
+    if n == 0 || n > buf.len() {
+        return None;
+    }
+    buf.truncate(n - 1);
+    let dir = PathBuf::from(std::ffi::OsString::from_vec(buf));
+    dir.is_absolute().then_some(dir)
 }
 
 pub(crate) fn test_addr(tag: &str) -> io::Result<Addr> {
@@ -68,10 +107,15 @@ where
         return Err(ServeError::Insecure);
     }
     if addr.socket.exists() {
-        if UnixStream::connect(&addr.socket).await.is_ok() {
-            return Err(ServeError::AlreadyRunning);
+        // Only a socket nobody answers on is stale. Any other failure (out of
+        // file descriptors, say) proves nothing: never unlink a live server.
+        match UnixStream::connect(&addr.socket).await {
+            Ok(_) => return Err(ServeError::AlreadyRunning),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                std::fs::remove_file(&addr.socket)?;
+            }
+            Err(e) => return Err(ServeError::Io(e)),
         }
-        std::fs::remove_file(&addr.socket)?;
     }
     let listener = UnixListener::bind(&addr.socket)?;
     loop {
@@ -95,4 +139,61 @@ pub(crate) async fn connect(addr: &Addr) -> Result<UnixStream, ConnectError> {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ConnectError::NotRunning,
             _ => ConnectError::Io(e),
         })
+}
+
+// ---- Who connected ---------------------------------------------------------
+
+/// The process on the other end of the socket, as the kernel reports it.
+pub(crate) fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    let pid = stream.peer_cred().ok()?.pid()?;
+    u32::try_from(pid).ok().filter(|&p| p != 0)
+}
+
+/// The full path of a process's executable. Linux only for now: macOS needs
+/// `proc_pidpath`, which arrives with the macOS hardware check.
+pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    } else {
+        None
+    }
+}
+
+/// The process that started `pid` (Linux: field 4 of `/proc/<pid>/stat`).
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name is in parentheses and may contain spaces.
+    let after = &stat[stat.rfind(')')? + 1..];
+    let ppid: u32 = after.split_whitespace().nth(1)?.parse().ok()?;
+    (ppid != 0 && ppid != pid).then_some(ppid)
+}
+
+// Linux only: macOS takes its address from confstr, not the environment.
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_ignores_the_environment() {
+        let before = user_addr().unwrap().socket;
+        let old = std::env::var_os("XDG_RUNTIME_DIR");
+        // SAFETY: no other test in this crate reads XDG_RUNTIME_DIR.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("XDG_RUNTIME_DIR", "/somewhere/else");
+        }
+        let after = user_addr().unwrap().socket;
+        #[allow(unsafe_code)]
+        unsafe {
+            match old {
+                Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+                None => std::env::remove_var("XDG_RUNTIME_DIR"),
+            }
+        }
+        assert_eq!(before, after);
+        assert!(after.starts_with("/run/user/") || after.starts_with("/tmp/"));
+    }
 }

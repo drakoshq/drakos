@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
 import { Field } from "../../components/Field";
@@ -20,18 +20,23 @@ export function NameDialog({
   const [name, setName] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Enter in the field submits even while the button is disabled: one at a time.
+  const pending = useRef(false);
 
   async function submit(e?: FormEvent) {
     e?.preventDefault();
+    if (pending.current) return;
     const n = name.trim();
     if (!n) return setError("Name needed");
     if (n.includes("/")) return setError("No / in names");
+    pending.current = true;
     setBusy(true);
     try {
       await onSubmit(n);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't save");
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   }

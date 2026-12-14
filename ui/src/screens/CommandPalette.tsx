@@ -62,7 +62,7 @@ export function CommandPalette({ path, onClose }: { path: string[]; onClose(): v
         const { clearsInSeconds } = await backend.copySecret(p, name, env);
         toast(`Copied ${name}`, `· clears in ${clearsInSeconds}s`);
       } catch {
-        toast(`Couldn't copy ${name}`);
+        toast.error(`Couldn't copy ${name}`);
       }
     } else if (row.kind === "login") {
       navigate({ name: "logins", loginId: row.hit.loginId });
@@ -70,6 +70,11 @@ export function CommandPalette({ path, onClose }: { path: string[]; onClose(): v
       toast("Agents arrive in a later build");
     }
   }
+
+  // Arrow keys can move past the visible rows: keep the active one in view.
+  useEffect(() => {
+    document.getElementById(`opt-${active}`)?.scrollIntoView({ block: "nearest" });
+  }, [active]);
 
   function onKey(e: React.KeyboardEvent) {
     // The search field is the palette's only stop: Tab stays in it.
@@ -114,7 +119,7 @@ export function CommandPalette({ path, onClose }: { path: string[]; onClose(): v
           />
           <Kbd>Esc</Kbd>
         </div>
-        <div style={{ padding: 8 }} id="palette-list" role="listbox" aria-label="Results">
+        <div className="plist" style={{ padding: 8 }} id="palette-list" role="listbox" aria-label="Results">
           {groups.map(([title, kind], gi) => {
             const items = rows.filter((r) => r.kind === kind);
             if (!items.length) return null;

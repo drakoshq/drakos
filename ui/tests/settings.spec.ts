@@ -13,8 +13,8 @@ test("12 security", async ({ page }, info) => {
   await expect(page.getByRole("switch", { name: "Lock when the PC sleeps" })).toBeChecked();
   await expect(page.getByRole("switch", { name: "Reveal values" })).toHaveCount(0);
   await expect(page.getByText("Changed 7 Dec")).toBeVisible();
-  const nav = page.getByRole("complementary", { name: "Navigation" }).getByRole("link");
-  await expect(nav).toHaveText(["General", "Security", "Agents", "Appearance", "Shortcuts"]);
+  const nav = page.getByRole("complementary", { name: "Navigation" }).locator(".sidenav").getByRole("link");
+  await expect(nav).toHaveText(["Profile", "General", "Security", "Agents", "Appearance", "Shortcuts"]);
   await page.mouse.move(0, 0);
   await shot(page, "12-settings-security", info);
 });
@@ -53,8 +53,13 @@ test("13 agents", async ({ page, context, browserName }, info) => {
   await expect(page.getByText(/localhost/)).toHaveCount(0);
   await page.mouse.move(0, 0);
   await shot(page, "13-settings-agents", info);
+  await expect(page.getByText("claude.exe").first()).toBeVisible();
   await page.getByRole("button", { name: "Copy setup command" }).click();
+  await page.getByRole("menu", { name: "Setup command" }).getByRole("menuitem", { name: "Codex" }).click();
   await expect(page.getByText("Copied setup command")).toBeVisible();
+  if (browserName === "chromium") {
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("codex mcp add drakos -- drakos mcp");
+  }
 });
 
 test("15 default agent menu", async ({ page }, info) => {

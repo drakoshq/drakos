@@ -4,8 +4,12 @@ name: Release build
 # Publishes nothing. Also runs on pull requests that change this file, so the
 # release build is proven before it's needed.
 #
-# Third-party actions are pinned to commit SHAs (tag in the comment). Signing
-# secrets live only in the steps that use them.
+# Third-party actions are pinned to commit SHAs (tag in the comment).
+#
+# Signing (not built yet: no certificates exist) will be a separate job that
+# downloads these unsigned artifacts, installs nothing from the project and runs
+# no project code, behind a GitHub Environment that needs a reviewer. Only that
+# job will see signing secrets; the build job never does.
 on:
   workflow_dispatch:
   pull_request:
@@ -34,66 +38,67 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - run: npm ci
+      # No install scripts: nothing in node_modules runs before the build.
+      - run: npm ci --ignore-scripts
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      # Windows: import the code-signing certificate if one is configured.
-      # Only its thumbprint (not secret) is passed on to the build.
-      - name: Windows certificate
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          if (-not $env:WINDOWS_CERTIFICATE) { Write-Host "No Windows certificate"; exit 0 }
-          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          $pw = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
-          $cert = Import-PfxCertificate -FilePath cert.pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
-          Remove-Item cert.pfx
-          "WINDOWS_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-      # The build is the only step that sees the updater and Apple secrets.
-      # Each is exported only when set, so an empty secret never half-enables signing.
-      - name: Build installers
+      # Unsigned, with no secrets in this job: it runs the project's code
+      # (build scripts, npm packages), so it must hold nothing worth stealing.
+      - name: Build installers (unsigned)
         shell: bash
-        env:
-          S_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          S_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          S_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          S_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          S_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          S_APPLE_ID: ${{ secrets.APPLE_ID }}
-          S_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          S_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          names="TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            names="$names APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID"
-          fi
-          for name in $names; do
-            value=$(printenv "S_$name" || true)
-            if [ -n "$value" ]; then export "$name=$value"; fi
-          done
-          config=()
-          if [ -n "$WINDOWS_CERT_THUMBPRINT" ]; then
-            config=(--config "{\"bundle\":{\"windows\":{\"certificateThumbprint\":\"$WINDOWS_CERT_THUMBPRINT\",\"digestAlgorithm\":\"sha256\",\"timestampUrl\":\"http://timestamp.digicert.com\"}}}")
-          fi
-          case "$RUNNER_OS" in
-            Windows) signed=$([ -n "$WINDOWS_CERT_THUMBPRINT" ] && echo yes || echo no) ;;
-            macOS) signed=$([ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ] && echo yes || echo no) ;;
-            *) signed=no ;;
-          esac
-          cd crates/app && npx tauri build "${config[@]}"
-          if [ "$signed" = yes ]; then echo "Signed build ($RUNNER_OS)"; else echo "Unsigned build ($RUNNER_OS)"; fi
+        run: cd crates/app && npx tauri build
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: drakos-${{ runner.os }}
           path: |
-            target/release/bundle/**/*.msi
             target/release/bundle/**/*-setup.exe
             target/release/bundle/**/*.dmg
             target/release/bundle/**/*.AppImage
             target/release/bundle/**/*.deb
           if-no-files-found: error
+
+  # The Windows installer on a fresh machine: install, PATH choices, launch,
+  # update, uninstall. See scripts/installer-test.ps1.
+  installer-test:
+    needs: bundle
+    # Only the Windows artifact is needed: a macOS runner that never starts
+    # mustn't skip this. A failed Windows bundle still fails the download.
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: drakos-Windows
+          path: installer
+      - name: Find the installer
+        run: |
+          $setup = @(Get-ChildItem installer -Recurse -Filter *-setup.exe)
+          if ($setup.Count -ne 1) { Write-Host "::error::expected one installer, found $($setup.Count)"; exit 1 }
+          Write-Host "installer: $($setup[0].Name)"
+          "SETUP=$($setup[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: 1. Silent install, no PATH flag
+        run: ./scripts/installer-test.ps1 -Step silent-install -Setup $env:SETUP
+      - name: 2. Launch the installed app with a debugging port requested
+        # At medium integrity, as the e2e suite runs (see ci.yml). The checkout
+        # belongs to the elevated runner, so let the medium-integrity user read it.
+        run: |
+          winget install gerardog.gsudo --accept-source-agreements --accept-package-agreements | Out-Null
+          icacls "$env:GITHUB_WORKSPACE" /grant "${env:USERNAME}:(OI)(CI)RX" | Out-Null
+          sudo --integrity Medium pwsh -NoProfile -File ./scripts/installer-test.ps1 -Step launch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 3. Silent uninstall
+        run: ./scripts/installer-test.ps1 -Step silent-uninstall
+      - name: 4. Install with /ADDTOPATH
+        run: ./scripts/installer-test.ps1 -Step install-addtopath -Setup $env:SETUP
+      - name: 5. Reinstall with /UPDATE
+        run: ./scripts/installer-test.ps1 -Step update -Setup $env:SETUP
+      - name: 6. Long PATH
+        run: ./scripts/installer-test.ps1 -Step long-path -Setup $env:SETUP
+      - name: 7. Final uninstall
+        run: ./scripts/installer-test.ps1 -Step final-uninstall

@@ -6,7 +6,7 @@ import { Select } from "../../components/Controls";
 import { Orb } from "../../components/Orb";
 import { useRadioGroup } from "../../components/Radio";
 import { Slider } from "../../components/Slider";
-import { usePrefs } from "../../prefs/AppearanceProvider";
+import { usePrefs, type PrefsChange } from "../../prefs/AppearanceProvider";
 import { MAX_CUSTOM_THEMES, type CustomThemePref, type Prefs, type TextSize } from "../../prefs/types";
 import type { SchemePref, ThemeDef } from "../../theme/palette";
 import { MAX_THEME_FILE, parseThemeFile } from "../../theme/themeFile";
@@ -48,7 +48,7 @@ type Editing = { mode: "create"; draft: ThemeDraft } | { mode: "edit"; id: strin
 export function Appearance() {
   const { prefs, update, themes, store } = usePrefs();
   const toast = useToast();
-  const save = (patch: Partial<Prefs>) => update(patch).catch(() => toast("Couldn't save"));
+  const save = (change: PrefsChange) => update(change).catch(() => toast.error("Couldn't save"));
   const [editing, setEditing] = useState<Editing | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -64,29 +64,34 @@ export function Appearance() {
 
   const addTheme = (d: ThemeDraft) => {
     const now = latest.current.prefs;
-    if (now.customThemes.length >= MAX_CUSTOM_THEMES) return toast(`Up to ${MAX_CUSTOM_THEMES} themes`);
+    if (now.customThemes.length >= MAX_CUSTOM_THEMES) return toast.error(`Up to ${MAX_CUSTOM_THEMES} themes`);
     const c: CustomThemePref = { id: newId(), name: d.name, accent: d.accent, tint: d.tint };
-    void save({ customThemes: [...now.customThemes, c], theme: `custom:${c.id}` });
+    // Built on the saved list when it runs: an earlier add that fails isn't
+    // carried along by this one.
+    void save((p) =>
+      p.customThemes.length >= MAX_CUSTOM_THEMES ? {} : { customThemes: [...p.customThemes, c], theme: `custom:${c.id}` },
+    );
   };
 
   const submit = (d: ThemeDraft) => {
     if (editing?.mode === "edit") {
-      void save({ customThemes: prefs.customThemes.map((c) => (`custom:${c.id}` === editing.id ? { ...c, ...d } : c)) });
+      const id = editing.id;
+      void save((p) => ({ customThemes: p.customThemes.map((c) => (`custom:${c.id}` === id ? { ...c, ...d } : c)) }));
     } else addTheme(d);
     setEditing(null);
   };
 
   const remove = (id: string) =>
-    void save({
-      customThemes: prefs.customThemes.filter((c) => `custom:${c.id}` !== id),
-      ...(prefs.theme === id ? { theme: "drakos" } : {}),
-    });
+    void save((p) => ({
+      customThemes: p.customThemes.filter((c) => `custom:${c.id}` !== id),
+      ...(p.theme === id ? { theme: "drakos" } : {}),
+    }));
 
   const exportTheme = async (t: ThemeDef) => {
     try {
       if ((await store.exportTheme(t.id)) === "saved") toast(`Exported ${t.name}`);
     } catch {
-      toast("Couldn't export");
+      toast.error("Couldn't export");
     }
   };
 
@@ -94,7 +99,7 @@ export function Appearance() {
     if (fileRef.current) fileRef.current.value = "";
     if (!f) return;
     const parsed = f.size > MAX_THEME_FILE ? ({ ok: false } as const) : parseThemeFile(await f.text());
-    if (!parsed.ok) return toast("Not a Drakos theme");
+    if (!parsed.ok) return toast.error("Not a Drakos theme");
     addTheme({ name: freeName(parsed.name, latest.current.names), accent: parsed.accent, tint: parsed.tint });
   };
   const schemeRadio = useRadioGroup(

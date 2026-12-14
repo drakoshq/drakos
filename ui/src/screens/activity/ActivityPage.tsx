@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { useApp, useData } from "../../app/AppContext";
+import { useApp, useLoaded } from "../../app/AppContext";
+import { Button } from "../../components/Button";
 import { useBackend } from "../../backend/context";
-import type { Actor, TaskList, TaskStatus } from "../../backend/types";
+import type { TaskList, TaskStatus } from "../../backend/types";
 import { Select, Who } from "../../components/Controls";
 import { Icon, type IconName } from "../../components/Icon";
 import { toHash, type ActivityFilter } from "../../lib/routes";
@@ -13,6 +14,7 @@ export const STATUS: Record<TaskStatus, { label: string; icon: IconName; iconCla
   running: { label: "Running", icon: "loader", iconClass: "blue", textClass: "blue" },
   done: { label: "Done", icon: "checkc", iconClass: "ok", textClass: "dim" },
   denied: { label: "Denied", icon: "x", iconClass: "bad", textClass: "dim" },
+  expired: { label: "Expired", icon: "x", iconClass: "faint", textClass: "dim" },
 };
 
 const FILTERS: [ActivityFilter, string][] = [
@@ -22,7 +24,7 @@ const FILTERS: [ActivityFilter, string][] = [
   ["done", "Done"],
 ];
 
-export const filterOf = (s: TaskStatus): ActivityFilter => (s === "denied" ? "done" : s);
+export const filterOf = (s: TaskStatus): ActivityFilter => (s === "denied" || s === "expired" ? "done" : s);
 
 export function ActivitySide({ active, counts }: { active: ActivityFilter; counts: TaskList["counts"] | undefined }) {
   return (
@@ -35,25 +37,40 @@ export function ActivitySide({ active, counts }: { active: ActivityFilter; count
   );
 }
 
-const AGENTS = ["All agents", "Claude", "Codex", "Extension"] as const;
-type AgentFilter = (typeof AGENTS)[number];
+const ALL_AGENTS = "All agents";
 
 export function ActivityPage({ filter }: { filter: ActivityFilter }) {
   const backend = useBackend();
-  const { navigate } = useApp();
-  const list = useData(() => backend.tasks(), []);
-  const [agent, setAgent] = useState<AgentFilter>("All agents");
+  const { navigate, invalidate } = useApp();
+  const { data: list, error } = useLoaded(() => backend.tasks(), []);
+  // null is every agent: an agent may call itself "All agents".
+  const [agent, setAgent] = useState<string | null>(null);
   const now = new Date();
+  const agents = [...new Set((list?.tasks ?? []).map((t) => t.agentName))];
+  const agentItems = [
+    { label: ALL_AGENTS, checked: agent === null, onSelect: () => setAgent(null) },
+    ...agents.map((a) => ({ label: a, checked: agent === a, onSelect: () => setAgent(a) })),
+  ];
   const rows = (list?.tasks ?? []).filter(
-    (t) => (filter === "all" || filterOf(t.status) === filter) && (agent === "All agents" || t.by === (agent as Actor)),
+    (t) => (filter === "all" || filterOf(t.status) === filter) && (agent === null || t.agentName === agent),
   );
 
   return (
     <Shell crumbs={["Personal", "Activity"]} tab="Activity" side={<ActivitySide active={filter} counts={list?.counts} />}>
       <div className="phead">
         <h1 className="h24 grow">Activity</h1>
-        <Select<AgentFilter> label="Agent" value={agent} options={[...AGENTS]} onChange={setAgent} menuStyle={{ width: 200 }} />
+        <Select label="Agent" value={agent ?? ALL_AGENTS} items={agentItems} menuStyle={{ width: 200 }} />
       </div>
+      {/* A failed load must not look like "nothing to approve". */}
+      {error && (
+        <div className="row gap12 l14" role="alert" style={{ padding: "12px 0" }}>
+          <span className="bad">
+            <Icon name="alert" size={14} />
+          </span>
+          <span className="grow">Couldn't load activity: {error}</span>
+          <Button onClick={invalidate}>Try again</Button>
+        </div>
+      )}
       <table className="t">
         <thead>
           <tr>
@@ -80,7 +97,7 @@ export function ActivityPage({ filter }: { filter: ActivityFilter }) {
                 </td>
                 <td className="muted l14">{t.destination}</td>
                 <td>
-                  <Who by={t.by} />
+                  <Who by={t.by} name={t.agentName} />
                 </td>
                 <td className={`${s.textClass} l13`}>{s.label}</td>
                 <td className="r dim l13">{formatAge(t.at, now, "short")}</td>
@@ -89,6 +106,7 @@ export function ActivityPage({ filter }: { filter: ActivityFilter }) {
           })}
         </tbody>
       </table>
+      {list && rows.length === 0 && <div className="l14 dim" style={{ padding: 24, textAlign: "center" }}>No tasks</div>}
     </Shell>
   );
 }

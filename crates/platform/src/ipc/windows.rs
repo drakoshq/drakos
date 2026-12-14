@@ -17,7 +17,7 @@ use tokio::net::windows::named_pipe::{
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_PIPE_BUSY, HANDLE, LocalFree,
+    ERROR_PIPE_BUSY, FILETIME, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -27,9 +27,13 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
-use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
 use super::{ConnectError, ServeError};
@@ -271,6 +275,82 @@ where
     }
 }
 
+// ---- Who connected ---------------------------------------------------------
+
+/// The process on the other end of a server pipe, as the kernel reports it.
+pub(crate) fn peer_pid(server: &NamedPipeServer) -> Option<u32> {
+    let mut pid = 0u32;
+    // SAFETY: the server handle is valid for the lifetime of `server`.
+    let ok = unsafe { GetNamedPipeClientProcessId(server.as_raw_handle(), &mut pid) };
+    (ok != 0 && pid != 0).then_some(pid)
+}
+
+fn open_query(pid: u32) -> Option<OwnedHandle> {
+    // SAFETY: plain query-only open of another process by id.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    (!process.is_null()).then(|| OwnedHandle(process))
+}
+
+/// The full path of a process's executable.
+pub(crate) fn process_exe(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let process = open_query(pid)?;
+    let mut buf = vec![0u16; 32_768];
+    let mut len = buf.len() as u32;
+    // SAFETY: buf holds `len` UTF-16 units; the call writes at most that many.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+    };
+    if ok == 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(std::ffi::OsString::from_wide(&buf).into())
+}
+
+fn created_at(pid: u32) -> Option<u64> {
+    let process = open_query(pid)?;
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: process has query rights; the four outputs live across the call.
+    let ok =
+        unsafe { GetProcessTimes(process.0, &mut created, &mut exited, &mut kernel, &mut user) };
+    (ok != 0).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+/// The process that started `pid`. A parent id can be reused after the parent
+/// exits, so a "parent" that started after its child is no parent.
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    // SAFETY: a process snapshot; the handle is closed by OwnedHandle.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+        return None;
+    }
+    let snap = OwnedHandle(snap);
+    // SAFETY: PROCESSENTRY32W is plain data; all zeroes is a valid start.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: snap is a valid snapshot and entry.dwSize is set.
+    let mut more = unsafe { Process32FirstW(snap.0, &mut entry) } != 0;
+    let mut parent = None;
+    while more {
+        if entry.th32ProcessID == pid {
+            parent = Some(entry.th32ParentProcessID);
+            break;
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snap.0, &mut entry) } != 0;
+    }
+    let parent = parent.filter(|&p| p != 0 && p != pid)?;
+    match (created_at(parent), created_at(pid)) {
+        (Some(p), Some(c)) if p <= c => Some(parent),
+        _ => None,
+    }
+}
+
 pub(crate) async fn connect(addr: &Addr) -> Result<NamedPipeClient, ConnectError> {
     connect_with(addr, verify_server).await
 }
@@ -296,6 +376,109 @@ where
     };
     verify(&client)?;
     Ok(client)
+}
+
+/// A new file (it must not exist) that only the current user and SYSTEM can
+/// open: a protected DACL, set as the file is created, so there's no moment
+/// when the folder's inherited permissions apply.
+pub(crate) fn create_private_file(path: &std::path::Path) -> io::Result<std::fs::File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
+
+    let sid = current_user_sid()?;
+    let sddl = to_wide(&format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)"));
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: sddl is NUL-terminated; sd receives a LocalAlloc descriptor.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let sd = LocalMem(sd);
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: 0,
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is NUL-terminated; attrs and the descriptor outlive the call.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            &attrs,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a fresh handle from CreateFileW, owned by the File from here on.
+    Ok(unsafe { std::fs::File::from_raw_handle(handle as RawHandle) })
+}
+
+/// A file's DACL as SDDL (tests).
+#[cfg(test)]
+pub(crate) fn file_dacl_sddl(path: &std::path::Path) -> io::Result<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: wide is NUL-terminated; sd is freed below.
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc as i32));
+    }
+    let _sd = LocalMem(sd);
+    let mut text: *mut u16 = ptr::null_mut();
+    // SAFETY: sd is a valid descriptor; text receives a LocalAlloc string.
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut text,
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _text = LocalMem(text.cast());
+    let mut n = 0;
+    // SAFETY: text is NUL-terminated.
+    while unsafe { *text.add(n) } != 0 {
+        n += 1;
+    }
+    // SAFETY: n units were just read.
+    String::from_utf16(unsafe { std::slice::from_raw_parts(text, n) })
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
 }
 
 #[cfg(test)]
@@ -325,11 +508,18 @@ mod tests {
         let accept = tokio::spawn(async move {
             server.connect().await.unwrap();
             let mut buf = Vec::new();
-            server.read_to_end(&mut buf).await.unwrap_or(0)
+            let read = server.read_to_end(&mut buf).await.map_err(|e| e.kind());
+            (buf, read)
         });
         let result = connect_with(&addr, |_| Err(ConnectError::ForeignServer)).await;
         assert!(matches!(result, Err(ConnectError::ForeignServer)));
-        assert_eq!(accept.await.unwrap(), 0, "client sent nothing");
+        // Nothing arrived, and the pipe just closed (EOF or a broken pipe).
+        let (buf, read) = accept.await.unwrap();
+        assert!(buf.is_empty(), "client sent {} bytes", buf.len());
+        assert!(
+            matches!(read, Ok(0) | Err(std::io::ErrorKind::BrokenPipe)),
+            "{read:?}"
+        );
     }
 
     #[test]

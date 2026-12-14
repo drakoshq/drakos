@@ -46,10 +46,8 @@ async function waitFor(check: () => boolean, ms: number) {
   return check();
 }
 
-/** Ask the OS to close the app window, as the title-bar X does (WM_CLOSE). */
-function closeWindow() {
-  spawnSync("powershell", ["-NoProfile", "-Command", "Get-Process drakos-app | ForEach-Object { $_.CloseMainWindow() | Out-Null }"]);
-}
+/** Press the title bar's close button. */
+const closeWindow = () => $('.wc button[aria-label="Close"]').click();
 
 function autostartEntry(): boolean {
   if (win) {
@@ -94,11 +92,11 @@ describe("Settings in the real app", () => {
     expect(await waitFor(() => !autostartEntry(), 3000)).toBe(true);
   });
 
-  // Closing is driven through WM_CLOSE, which only Windows offers from a test.
+  // Linux CI has no tray host, so closing there always quits (window.e2e.ts covers that).
   (win ? it : it.skip)("close keeps running in the tray, and quits when that's off", async () => {
     await restartApp(cliPath);
     await openVault();
-    closeWindow();
+    await closeWindow();
     await new Promise((r) => setTimeout(r, 1500));
     expect(status()).toBe(0);
 
@@ -106,7 +104,7 @@ describe("Settings in the real app", () => {
     await openVault();
     await settings("General");
     await $('button[aria-label="Keep running when the window closes"]').click();
-    closeWindow();
+    await closeWindow();
     expect(await waitFor(() => status() === 3, 5000)).toBe(true);
     await restartApp(cliPath);
   });

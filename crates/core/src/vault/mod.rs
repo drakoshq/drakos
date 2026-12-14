@@ -5,9 +5,12 @@ pub mod dotenv;
 pub mod model;
 pub mod store;
 
+pub use model::tasks;
 pub use model::{
-    Actor, Env, EnvCounts, EnvPreview, EnvSet, HistoryEntry, Inherited, Kind, ModelError,
-    PreviewEntry, PreviewStatus, ProjectNode, SearchSecret, SecretDetail, SecretRow, SecretsView,
-    Settings, Vault, VersionRef,
+    Actor, Env, EnvCounts, EnvPreview, EnvSet, FolderCount, HistoryEntry, Inherited, Kind,
+    LoginCounts, LoginDetail, LoginInput, LoginSummary, LoginUrl, LoginsView, MAX_PICTURE_BYTES,
+    MAX_URLS, MatchRule, ModelError, OtpView, PasswordVersion, PreviewEntry, PreviewStatus,
+    Profile, ProjectNode, STRONG_SCORE, Scorer, SearchLogin, SearchSecret, SecretDetail, SecretRow,
+    SecretsView, Settings, TotpChange, Vault, VersionRef,
 };
-pub use store::{Change, Header, Row, RowId, Store, Unlocked, VaultError};
+pub use store::{Change, Header, InboxRow, Row, RowId, Store, Unlocked, VaultError, owner_only};

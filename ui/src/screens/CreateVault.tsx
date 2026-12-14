@@ -35,6 +35,7 @@ export function CreateVault() {
     e.preventDefault();
     if (!ready || busy) return;
     setBusy(true);
+    setError(null);
     try {
       const { secretKey } = await backend.createVault(password);
       vaultCreated(secretKey);
@@ -55,7 +56,17 @@ export function CreateVault() {
         <div className="l14 muted" style={{ margin: "6px 0 24px" }}>
           It can't be reset. Use four or more random words.
         </div>
-        <Field label="Password" value={password} onChange={setPassword} secret initiallyVisible autoFocus />
+        <Field
+          label="Password"
+          value={password}
+          onChange={(v) => {
+            setPassword(v);
+            setError(null);
+          }}
+          secret
+          initiallyVisible
+          autoFocus
+        />
         <div className="row gap4" style={{ marginTop: 8 }} aria-hidden="true">
           {[0, 1, 2, 3].map((i) => (
             <span key={i} style={{ flex: 1, height: 3, borderRadius: 2, background: i < strength ? barColor : "var(--line2)" }} />
@@ -68,7 +79,10 @@ export function CreateVault() {
           label="Confirm password"
           labelStyle={{ marginTop: 18 }}
           value={confirm}
-          onChange={setConfirm}
+          onChange={(v) => {
+            setConfirm(v);
+            setError(null);
+          }}
           type="password"
           trailing={
             matches ? (

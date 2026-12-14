@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useLayer } from "../../app/layers";
 import { useToast } from "../../app/toast";
@@ -17,43 +17,63 @@ const DAY_MS = 86_400_000;
 const VERB: Record<HistoryEntry["kind"], string> = { rotated: "Rotated", edited: "Edited", captured: "Captured", added: "Added" };
 const byName = (a: Actor) => (a === "You" ? "you" : a === "Extension" ? "extension" : a);
 
-export function SecretPanel({ project, name, env, onClose, onSet }: { project: string[]; name: string; env: EnvName; onClose(): void; onSet(env: EnvName): void }) {
+/** `owner`: the project an inherited secret lives in. Its panel can't delete or
+ *  restore here; it opens the owner, or overrides the secret in this project. */
+export function SecretPanel({
+  project,
+  owner,
+  name,
+  env,
+  onClose,
+  onSet,
+}: {
+  project: string[];
+  owner?: string[];
+  name: string;
+  env: EnvName;
+  onClose(): void;
+  onSet(env: EnvName): void;
+}) {
   const backend = useBackend();
   const toast = useToast();
-  const { invalidate } = useApp();
+  const { invalidate, openSecret } = useApp();
+  const here = project[project.length - 1] ?? "";
   const [more, setMore] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const detail = useData(() => backend.secretDetail(project, name), [project.join("/"), name]);
   const [revealed, setRevealed] = useState<{ env: EnvName; value: string } | null>(null);
-  const timer = useRef<number | undefined>(undefined);
   useLayer(onClose, true);
 
-  // A revealed value hides after 20 s or when the window loses focus.
+  // Hiding also cancels a reveal still on its way: its answer is dropped.
+  const revealSeq = useRef(0);
+  const hide = useCallback(() => {
+    revealSeq.current += 1;
+    setRevealed(null);
+  }, []);
+  // A revealed value hides after 20 s or when the window loses focus, and a
+  // blur while a reveal is pending stops it showing at all.
+  useEffect(() => {
+    window.addEventListener("blur", hide);
+    return () => window.removeEventListener("blur", hide);
+  }, [hide]);
   useEffect(() => {
     if (!revealed) return;
-    timer.current = window.setTimeout(() => setRevealed(null), REVEAL_MS);
-    const hide = () => setRevealed(null);
-    window.addEventListener("blur", hide);
-    return () => {
-      window.clearTimeout(timer.current);
-      window.removeEventListener("blur", hide);
-    };
-  }, [revealed]);
+    const t = window.setTimeout(hide, REVEAL_MS);
+    return () => window.clearTimeout(t);
+  }, [revealed, hide]);
 
   // A reveal answers for the secret it was asked about: one that comes back
   // after the selection changed is dropped, not shown on the new secret.
   const identity = `${project.join("/")}:${name}`;
-  const current = useRef(identity);
-  current.current = identity;
-  useEffect(() => setRevealed(null), [identity]);
+  useEffect(() => hide(), [identity, hide]);
 
   async function reveal(env: EnvName) {
-    const askedFor = identity;
+    const seq = ++revealSeq.current;
     try {
       const value = await backend.reveal(project, name, env);
-      if (current.current === askedFor) setRevealed({ env, value });
+      if (seq === revealSeq.current && document.hasFocus()) setRevealed({ env, value });
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Couldn't reveal");
+      toast.error(e instanceof Error ? e.message : "Couldn't reveal");
     }
   }
 
@@ -62,7 +82,7 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
       const { clearsInSeconds } = await backend.copySecret(project, name, env);
       toast(`Copied ${name}`, `· clears in ${clearsInSeconds}s`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Couldn't copy");
+      toast.error(e instanceof Error ? e.message : "Couldn't copy");
     }
   }
 
@@ -83,17 +103,24 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
                 label={`${name} actions`}
                 style={{ width: 180, top: 28, right: 0 }}
                 onClose={() => setMore(false)}
-                items={[
-                  { label: "Set value", icon: "pen", onSelect: () => onSet(env) },
-                  { label: "Delete secret", icon: "trash", onSelect: () => setDeleting(true) },
-                ]}
+                items={
+                  owner
+                    ? [
+                        { label: `Open in ${owner[owner.length - 1]}`, icon: "openext", onSelect: () => openSecret(owner, name) },
+                        { label: `Override in ${here}`, icon: "pen", onSelect: () => onSet(env) },
+                      ]
+                    : [
+                        { label: "Set value", icon: "pen", onSelect: () => onSet(env) },
+                        { label: "Delete secret", icon: "trash", onSelect: () => setDeleting(true) },
+                      ]
+                }
               />
             )}
           </span>
           <IconButton small icon="x" label="Close" onClick={onClose} />
         </div>
         <div className="l13 dim" style={{ marginTop: 2 }}>
-          {project.join(" / ")}
+          {owner ? `Inherited from ${owner.join(" / ")}` : project.join(" / ")}
           {detail?.lastUsedAt && ` · last used ${formatAge(detail.lastUsedAt, now, "short")} ago`}
         </div>
       </div>
@@ -109,7 +136,7 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
                     {revealed?.env === env ? <span className="ellipsis" style={{ fontVariantNumeric: "normal" }}>{revealed.value}</span> : <span className="mask">••••••••••••</span>}
                     <span className="row">
                       {revealed?.env === env ? (
-                        <IconButton small icon="eyeoff" label={`Hide ${env}`} onClick={() => setRevealed(null)} />
+                        <IconButton small icon="eyeoff" label={`Hide ${env}`} onClick={hide} />
                       ) : (
                         <IconButton small icon="eye" label={`Reveal ${env}`} onClick={() => void reveal(env)} />
                       )}
@@ -119,9 +146,15 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
                 ) : (
                   <>
                     <span className="bad l13">Not set</span>
-                    <Button small trailing="down" onClick={() => onSet(env)}>
-                      Set
-                    </Button>
+                    {/* Setting one environment here would override every environment
+                        of the inherited secret: that's the menu's Override, stated. */}
+                    {owner ? (
+                      <span />
+                    ) : (
+                      <Button small trailing="down" onClick={() => onSet(env)}>
+                        Set
+                      </Button>
+                    )}
                   </>
                 )}
               </div>
@@ -142,7 +175,7 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
                     </div>
                   </div>
                   <span className="l13 dim">{when(h.at)}</span>
-                  {old.length > 0 && (
+                  {old.length > 0 && !owner && (
                     <span className="hact">
                       <Button
                         small
@@ -156,11 +189,11 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
                             }
                             toast("Restored", `· ${old.map((v) => v.env).join(", ")}`);
                           } catch (e) {
-                            toast(e instanceof Error ? e.message : "Couldn't restore");
+                            toast.error(e instanceof Error ? e.message : "Couldn't restore");
                           } finally {
                             // A shown value is the old version now; and any restore
                             // that did land must show, even if a later one failed.
-                            setRevealed(null);
+                            hide();
                             if (done > 0) invalidate();
                           }
                         }}
@@ -186,7 +219,7 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
             try {
               await backend.deleteSecret(project, name);
             } catch (e) {
-              toast(e instanceof Error ? e.message : "Couldn't delete");
+              toast.error(e instanceof Error ? e.message : "Couldn't delete");
               return;
             }
             onClose();

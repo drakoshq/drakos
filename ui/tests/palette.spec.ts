@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { shot } from "./support/shot";
+import { FAKE_PASSWORD } from "../src/backend/fake";
 import { unlock } from "./support/unlock";
 
 test("08 palette", async ({ page }, info) => {
@@ -61,4 +62,42 @@ test("no palette while locked", async ({ page }) => {
   await page.goto("/#/unlock");
   await page.keyboard.press("Control+K");
   await expect(page.getByRole("dialog", { name: "Search" })).toHaveCount(0);
+});
+
+test("global Search pressed while locked opens Search after unlock", async ({ page }) => {
+  await page.goto("/#/unlock");
+  await expect(page.getByLabel("Master password")).toBeVisible();
+  await page.evaluate(() => (window as unknown as { __drakosPrefs: { emit(n: string): void } }).__drakosPrefs.emit("open-search"));
+  await page.getByLabel("Master password").fill(FAKE_PASSWORD);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
+});
+
+test("at the smallest window every result can be reached", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await unlock(page);
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Search" });
+  await page.keyboard.type("e");
+  const options = palette.getByRole("option");
+  await expect(options.nth(7)).toBeAttached();
+  const count = await options.count();
+  const box = (await palette.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(640);
+  for (let i = 1; i < count; i++) await page.keyboard.press("ArrowDown");
+  const last = options.nth(count - 1);
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await expect(last).toBeInViewport({ ratio: 1 });
+  const list = (await palette.getByRole("listbox").boundingBox())!;
+  const row = (await last.boundingBox())!;
+  expect(row.y + row.height).toBeLessThanOrEqual(list.y + list.height + 1);
+});
+
+test("the search field shows keyboard focus", async ({ page }) => {
+  await unlock(page);
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Search" });
+  await expect(palette.getByRole("combobox")).toBeFocused();
+  const ring = await palette.locator(".row:has(.pinput)").evaluate((el) => getComputedStyle(el).boxShadow);
+  expect(ring).not.toBe("none");
 });

@@ -14,12 +14,26 @@ use zeroize::Zeroizing;
 use super::dotenv::{self, LineError, MAX_VALUE};
 use super::store::{Change, Header, RowId, Store, Unlocked, VaultError};
 use crate::crypto::{self, KdfParams, SecretKey};
+use crate::totp::TotpError;
+
+mod logins;
+pub use logins::{
+    FolderCount, LoginCounts, LoginDetail, LoginInput, LoginSummary, LoginUrl, LoginsView,
+    MAX_URLS, MatchRule, OtpView, PasswordVersion, STRONG_SCORE, Scorer, SearchLogin, TotpChange,
+};
+use logins::{FolderRec, LoginRec};
+
+pub mod tasks;
+use tasks::{AgentRec, RuleRec, TaskRec};
 
 pub const DEFAULT_VAULT_NAME: &str = "My vault";
 pub const AUTO_LOCK_MINUTES: [u32; 5] = [1, 5, 15, 30, 60];
 pub const CLIPBOARD_CLEAR_SECONDS: [u32; 4] = [10, 30, 60, 90];
 const MAX_PROJECT_NAME: usize = 64;
 const MAX_VAULT_NAME: usize = 64;
+const MAX_FULL_NAME: usize = 64;
+/// The largest profile picture the vault keeps, in bytes.
+pub const MAX_PICTURE_BYTES: usize = 65_536;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ModelError {
@@ -51,6 +65,30 @@ pub enum ModelError {
     BadSetting,
     #[error("Fix the lines with errors first")]
     EnvErrors,
+    #[error("Use 1–64 characters")]
+    BadFullName,
+    #[error("Use 2–32 characters: a–z, 0–9, dots and dashes")]
+    BadUsername,
+    #[error("Use a PNG, JPEG or WebP under 64 KB")]
+    BadPicture,
+    #[error("The project has no such environment")]
+    NoSuchEnv,
+    #[error("Nothing to approve yet")]
+    NothingToApprove,
+    #[error("This request changed. Check it again")]
+    Changed,
+    #[error("Use 1–64 characters")]
+    BadTitle,
+    #[error("Use a web address like github.com")]
+    BadUrl,
+    #[error("Up to 16 websites")]
+    TooManyUrls,
+    #[error("Username too long")]
+    UsernameTooLong,
+    #[error("Notes too long")]
+    NotesTooLong,
+    #[error(transparent)]
+    BadTotp(#[from] TotpError),
 }
 
 // ---- Shared vocabulary --------------------------------------------------
@@ -72,15 +110,21 @@ pub enum Actor {
     Codex,
     You,
     Extension,
+    /// An MCP agent other than Claude Code or Codex, and any actor a newer
+    /// Drakos wrote that this build doesn't know.
+    #[serde(other)]
+    Agent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Added,
-    Edited,
     Rotated,
     Captured,
+    /// Also any kind of change a newer Drakos wrote that this build doesn't know.
+    #[serde(other)]
+    Edited,
 }
 
 /// A secret value. Zeroised on drop, never printed.
@@ -236,12 +280,81 @@ pub struct Settings {
     pub password_changed_at: String,
 }
 
+/// Who owns the vault: shown in the sidebar. Teams will add an email.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub full_name: String,
+    pub username: String,
+    #[serde(default, with = "b64_opt", skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Vec<u8>>,
+}
+
+impl Profile {
+    /// Trims the name, lowercases the username and checks every field.
+    fn checked(mut self) -> Result<Profile, ModelError> {
+        let name = self.full_name.trim();
+        let len = name.chars().count();
+        if len == 0 || len > MAX_FULL_NAME || name.chars().any(char::is_control) {
+            return Err(ModelError::BadFullName);
+        }
+        self.full_name = name.to_string();
+        let user = self.username.to_ascii_lowercase();
+        if !(2..=32).contains(&user.len())
+            || !user
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        {
+            return Err(ModelError::BadUsername);
+        }
+        self.username = user;
+        if let Some(p) = &self.picture
+            && (p.len() > MAX_PICTURE_BYTES || !is_picture(p))
+        {
+            return Err(ModelError::BadPicture);
+        }
+        Ok(self)
+    }
+}
+
+/// PNG, JPEG or WebP, by their first bytes.
+fn is_picture(b: &[u8]) -> bool {
+    b.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        || b.starts_with(&[0xFF, 0xD8, 0xFF])
+        || (b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP")
+}
+
+mod b64_opt {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(b) => s.serialize_str(&STANDARD.encode(b)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        Option::<String>::deserialize(d)?
+            .map(|s| {
+                STANDARD
+                    .decode(s)
+                    .map_err(|_| D::Error::custom("bad picture"))
+            })
+            .transpose()
+    }
+}
+
 // ---- Records (the sealed plaintext) ---------------------------------------
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Meta {
     vault_name: String,
     created_at: String,
+    /// A new vault whose Emergency Kit the user hasn't confirmed saving.
+    /// Absent (vaults made before it existed, or confirmed) means confirmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    kit_unconfirmed: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -308,11 +421,22 @@ impl SecretRec {
     }
 
     fn push(&mut self, env: Env, value: SecretValue, by: Actor, kind: Kind) {
+        self.push_from(env, value, by, kind, None);
+    }
+
+    fn push_from(
+        &mut self,
+        env: Env,
+        value: SecretValue,
+        by: Actor,
+        kind: Kind,
+        source: Option<String>,
+    ) {
         self.values.entry(env).or_default().push(Version {
             value,
             at: now_iso(),
             by,
-            source: None,
+            source,
             kind,
         });
     }
@@ -329,6 +453,12 @@ enum Record {
     Settings(Settings),
     Project(ProjectRec),
     Secret(SecretRec),
+    Profile(Profile),
+    Task(TaskRec),
+    Rule(RuleRec),
+    Agent(AgentRec),
+    Login(LoginRec),
+    LoginFolder(FolderRec),
     /// A kind from a newer Drakos: kept in the file, not touched.
     #[serde(other)]
     Unknown,
@@ -341,6 +471,34 @@ enum RecordRef<'a> {
     Settings(&'a Settings),
     Project(&'a ProjectRec),
     Secret(&'a SecretRec),
+    Profile(&'a Profile),
+    Task(&'a TaskRec),
+    Rule(&'a RuleRec),
+    Agent(&'a AgentRec),
+    Login(&'a LoginRec),
+    LoginFolder(&'a FolderRec),
+}
+
+/// What kind a sealed record says it is, whatever its other fields.
+fn record_kind(plain: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Kind {
+        kind: String,
+    }
+    serde_json::from_slice::<Kind>(plain).ok().map(|k| k.kind)
+}
+
+fn is_profile(plain: &[u8]) -> bool {
+    record_kind(plain).as_deref() == Some("profile")
+}
+
+/// Agent records (tasks, rules, agents) this build can't read: left in the
+/// file untouched. A rule that can't be read just doesn't apply.
+fn is_agent_record(plain: &[u8]) -> bool {
+    matches!(
+        record_kind(plain).as_deref(),
+        Some("task" | "rule" | "agent")
+    )
 }
 
 fn put(id: RowId, rec: RecordRef<'_>) -> Result<Change, ModelError> {
@@ -405,7 +563,7 @@ pub fn now_iso() -> String {
     iso(secs)
 }
 
-fn iso(secs: u64) -> String {
+pub(crate) fn iso(secs: u64) -> String {
     // Howard Hinnant's days-to-civil algorithm.
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let rem = secs % 86_400;
@@ -456,8 +614,17 @@ pub struct Vault {
     unlocked: Unlocked,
     meta: (RowId, Meta),
     settings: (RowId, Settings),
+    /// The first profile read; any others are removed on the next profile save.
+    profile: Option<(RowId, Profile)>,
+    extra_profiles: Vec<RowId>,
     projects: Vec<ProjectRec>,
     secrets: Vec<SecretRec>,
+    /// Answered agent tasks. Waiting ones are in the inbox.
+    tasks: Vec<TaskRec>,
+    rules: Vec<RuleRec>,
+    agents: Vec<AgentRec>,
+    logins: Vec<LoginRec>,
+    folders: Vec<FolderRec>,
 }
 
 impl fmt::Debug for Vault {
@@ -480,6 +647,7 @@ impl Vault {
         let meta = Meta {
             vault_name: DEFAULT_VAULT_NAME.into(),
             created_at: now.clone(),
+            kit_unconfirmed: true,
         };
         let settings = Settings {
             auto_lock_minutes: 5,
@@ -505,8 +673,15 @@ impl Vault {
             unlocked,
             meta: (meta_id, meta),
             settings: (settings_id, settings),
+            profile: None,
+            extra_profiles: Vec::new(),
             projects: Vec::new(),
             secrets: Vec::new(),
+            tasks: Vec::new(),
+            rules: Vec::new(),
+            agents: Vec::new(),
+            logins: Vec::new(),
+            folders: Vec::new(),
         };
         Ok((vault, sk))
     }
@@ -515,12 +690,34 @@ impl Vault {
         let unlocked = store.unlock(password, sk)?;
         let (mut meta, mut settings) = (None, None);
         let (mut projects, mut secrets) = (Vec::new(), Vec::new());
+        let (mut profile, mut extra_profiles) = (None, Vec::new());
+        let (mut tasks, mut rules, mut agents) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut logins, mut folders) = (Vec::new(), Vec::new());
         for (id, _, plain) in store.read_all(&unlocked)? {
-            match serde_json::from_slice::<Record>(&plain).map_err(|_| VaultError::Corrupt)? {
+            let record = match serde_json::from_slice::<Record>(&plain) {
+                Ok(r) => r,
+                // A profile this build can't read is cosmetic: set it aside (the next
+                // profile save removes it) rather than refuse the vault.
+                Err(_) if is_profile(&plain) => {
+                    extra_profiles.push(id);
+                    continue;
+                }
+                Err(_) if is_agent_record(&plain) => continue,
+                Err(_) => return Err(VaultError::Corrupt),
+            };
+            match record {
                 Record::Meta(m) if meta.is_none() => meta = Some((id, m)),
                 Record::Settings(s) if settings.is_none() => settings = Some((id, s)),
                 Record::Project(p) if p.id == id => projects.push(p),
                 Record::Secret(s) if s.id == id => secrets.push(s),
+                Record::Login(l) if l.id == id => logins.push(l),
+                Record::LoginFolder(f) if f.id == id => folders.push(f),
+                // A spare profile is cosmetic: never a reason to refuse the vault.
+                Record::Profile(p) if profile.is_none() => profile = Some((id, p)),
+                Record::Profile(_) => extra_profiles.push(id),
+                Record::Task(t) if t.id == id => tasks.push(t),
+                Record::Rule(r) if r.id == id => rules.push(r),
+                Record::Agent(a) if a.id == id => agents.push(a),
                 Record::Unknown => {}
                 _ => return Err(VaultError::Corrupt),
             }
@@ -533,8 +730,15 @@ impl Vault {
             unlocked,
             meta,
             settings,
+            profile,
+            extra_profiles,
             projects,
             secrets,
+            tasks,
+            rules,
+            agents,
+            logins,
+            folders,
         })
     }
 
@@ -575,6 +779,42 @@ impl Vault {
         meta.vault_name = name.to_string();
         self.write(&[put(self.meta.0, RecordRef::Meta(&meta))?])?;
         self.meta.1 = meta;
+        Ok(())
+    }
+
+    /// The user hasn't confirmed saving this vault's Emergency Kit yet.
+    pub fn kit_unconfirmed(&self) -> bool {
+        self.meta.1.kit_unconfirmed
+    }
+
+    /// The Emergency Kit is saved: stop asking for it.
+    pub fn confirm_kit(&mut self) -> Result<(), ModelError> {
+        if !self.meta.1.kit_unconfirmed {
+            return Ok(());
+        }
+        let mut meta = self.meta.1.clone();
+        meta.kit_unconfirmed = false;
+        self.write(&[put(self.meta.0, RecordRef::Meta(&meta))?])?;
+        self.meta.1 = meta;
+        Ok(())
+    }
+
+    pub fn profile(&self) -> Option<&Profile> {
+        self.profile.as_ref().map(|p| &p.1)
+    }
+
+    /// Replaces the profile, creating it on first save.
+    pub fn set_profile(&mut self, p: Profile) -> Result<(), ModelError> {
+        let p = p.checked()?;
+        let id = self
+            .profile
+            .as_ref()
+            .map_or_else(crypto::random_id, |(id, _)| *id);
+        let mut changes = vec![put(id, RecordRef::Profile(&p))?];
+        changes.extend(self.extra_profiles.iter().map(|&id| Change::Delete { id }));
+        self.write(&changes)?;
+        self.profile = Some((id, p));
+        self.extra_profiles.clear();
         Ok(())
     }
 
@@ -914,6 +1154,32 @@ impl Vault {
         entries: Vec<(String, Zeroizing<String>)>,
         by: Actor,
     ) -> Result<(), ModelError> {
+        let (changes, updated) = self.prepare_add(path, env, entries, by, None)?;
+        self.write(&changes)?;
+        self.apply_add(updated);
+        Ok(())
+    }
+
+    fn apply_add(&mut self, updated: Vec<(Option<usize>, SecretRec)>) {
+        for (at, rec) in updated {
+            match at {
+                Some(i) => self.secrets[i] = rec,
+                None => self.secrets.push(rec),
+            }
+        }
+    }
+
+    /// The writes `add` makes, without making them, so another record (an
+    /// agent task) can land in the same transaction.
+    #[allow(clippy::type_complexity)]
+    fn prepare_add(
+        &self,
+        path: &[String],
+        env: Env,
+        entries: Vec<(String, Zeroizing<String>)>,
+        by: Actor,
+        source: Option<String>,
+    ) -> Result<(Vec<Change>, Vec<(Option<usize>, SecretRec)>), ModelError> {
         let project = self.find(path)?.id;
         let mut seen = HashSet::new();
         for (name, value) in &entries {
@@ -952,21 +1218,14 @@ impl Vault {
             } else {
                 Kind::Added
             };
-            rec.push(env, SecretValue(value), by, kind);
+            rec.push_from(env, SecretValue(value), by, kind, source.clone());
             updated.push((at, rec));
         }
         let changes = updated
             .iter()
             .map(|(_, r)| put(r.id, RecordRef::Secret(r)))
             .collect::<Result<Vec<_>, _>>()?;
-        self.write(&changes)?;
-        for (at, rec) in updated {
-            match at {
-                Some(i) => self.secrets[i] = rec,
-                None => self.secrets.push(rec),
-            }
-        }
-        Ok(())
+        Ok((changes, updated))
     }
 
     /// Parse `.env` text here (the one parser) and add every entry, or nothing if
@@ -1079,7 +1338,13 @@ impl Vault {
 
 #[cfg(test)]
 mod tests {
-    use super::iso;
+    use super::{Meta, iso};
+
+    #[test]
+    fn vaults_from_before_the_kit_marker_count_as_confirmed() {
+        let m: Meta = serde_json::from_str(r#"{"vault_name":"Work","created_at":"x"}"#).unwrap();
+        assert!(!m.kit_unconfirmed);
+    }
 
     #[test]
     fn iso_dates() {

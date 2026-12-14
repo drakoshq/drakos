@@ -97,6 +97,39 @@ pub enum Change {
     Delete {
         id: RowId,
     },
+    /// Remove an answered inbox entry, in the same transaction as the answer.
+    DropInbox {
+        id: RowId,
+    },
+}
+
+/// A sealed inbox entry as stored: its id (the task id), when it arrived
+/// (Unix seconds, plaintext so a locked app can expire it) and the sealed blob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxRow {
+    pub id: RowId,
+    pub created: u64,
+    pub blob: Vec<u8>,
+}
+
+/// The inbox lives outside the manifest: entries arrive while the vault is
+/// locked, when the manifest's key isn't available. Created on first use, so
+/// vaults made before it (and the format test vector) are unchanged.
+const INBOX_TABLE: &str = "CREATE TABLE IF NOT EXISTS inbox (
+    id BLOB PRIMARY KEY,
+    created INTEGER NOT NULL,
+    blob BLOB NOT NULL
+)";
+
+fn has_inbox(conn: &Connection) -> Result<bool, VaultError> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'inbox'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    Ok(n == 1)
 }
 
 /// The keys of an unlocked vault. Zeroised on drop.
@@ -107,8 +140,14 @@ pub struct Unlocked {
     #[allow(dead_code)]
     account_sk: Key32,
     vault_key: Key32,
-    #[allow(dead_code)]
     inbox_sk: Key32,
+}
+
+impl Unlocked {
+    /// Opens inbox entries. Only the unlocked vault holds it.
+    pub(crate) fn inbox_sk(&self) -> &Key32 {
+        &self.inbox_sk
+    }
 }
 
 impl fmt::Debug for Unlocked {
@@ -142,6 +181,47 @@ fn staging_path(dest: &Path) -> PathBuf {
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
     name.push(".creating");
     dest.with_file_name(name)
+}
+
+/// Unix: readable and writable by the owner only (`0600`, or `0700` for a
+/// folder). Elsewhere a no-op: on Windows the per-user profile folder's ACL
+/// already keeps other accounts out.
+pub fn owner_only(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if path.is_dir() { 0o700 } else { 0o600 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Create an empty owner-only file for SQLite to open. SQLite gives its
+/// `-journal`, `-wal` and `-shm` files the main file's permissions.
+fn create_private(path: &Path) -> Result<(), VaultError> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path).map(drop).map_err(|_| VaultError::Io)
+}
+
+/// An existing vault made before files were owner-only: tighten it and any
+/// sidecar files SQLite left. Best effort.
+fn tighten(path: &Path) {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut p = path.as_os_str().to_os_string();
+        p.push(suffix);
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            let _ = owner_only(&p);
+        }
+    }
 }
 
 fn remove_staged(tmp: &Path) {
@@ -330,6 +410,7 @@ impl Store {
         // Only an earlier failed creation leaves this file; it was never a vault.
         let tmp = staging_path(path);
         remove_staged(&tmp);
+        create_private(&tmp)?;
         let staged = Staged {
             tmp: tmp.clone(),
             dest: path.to_path_buf(),
@@ -419,12 +500,21 @@ impl Store {
         } = self;
         conn.close().map_err(|(_, e)| sql_err(e))?;
         publish_file(&staged.tmp, &staged.dest)?;
-        let conn = Connection::open_with_flags(
+        let opened = Connection::open_with_flags(
             &staged.dest,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .map_err(sql_err)?;
-        pragmas(&conn)?;
+        .map_err(sql_err)
+        .and_then(|conn| pragmas(&conn).map(|()| conn));
+        let conn = match opened {
+            Ok(conn) => conn,
+            Err(e) => {
+                // Never leave a vault whose Secret Key nobody will see: the
+                // name is ours (publish never replaces a file), so remove it.
+                remove_staged(&staged.dest);
+                return Err(e);
+            }
+        };
         drop(staged); // removes the staging name; the vault keeps its own
         Ok(Store {
             conn,
@@ -458,6 +548,7 @@ impl Store {
         if has_header != 2 {
             return Err(VaultError::NotAVault);
         }
+        tighten(path);
         type Raw = (
             i64,
             Vec<u8>,
@@ -682,6 +773,14 @@ impl Store {
                         .map_err(sql_err)?)?;
                     manifest.insert(*id, version);
                 }
+                Change::DropInbox { id } => {
+                    if !has_inbox(&tx)? {
+                        return Err(VaultError::Corrupt);
+                    }
+                    one(tx
+                        .execute("DELETE FROM inbox WHERE id = ?1", [id.as_slice()])
+                        .map_err(sql_err)?)?;
+                }
                 Change::Delete { id } => {
                     // Deleting a row that isn't there means the caller's view is out of date.
                     if manifest.remove(id).is_none() {
@@ -710,6 +809,83 @@ impl Store {
         Ok(())
     }
 
+    // ---- The inbox: no key needed ----
+
+    /// Store a sealed entry. Fails if the id is already there.
+    pub fn inbox_put(&self, id: &RowId, created: u64, blob: &[u8]) -> Result<(), VaultError> {
+        self.conn.execute(INBOX_TABLE, []).map_err(sql_err)?;
+        let created = i64::try_from(created).map_err(|_| VaultError::Corrupt)?;
+        one(self
+            .conn
+            .execute(
+                "INSERT INTO inbox (id, created, blob) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id.as_slice(), created, blob],
+            )
+            .map_err(sql_err)?)
+    }
+
+    /// Every entry, oldest first.
+    pub fn inbox_list(&self) -> Result<Vec<InboxRow>, VaultError> {
+        if !has_inbox(&self.conn)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            // Outside the manifest, so anyone with the file can write here:
+            // read whatever is there as bytes, and skip what can't be an entry.
+            .prepare(
+                "SELECT CAST(id AS BLOB), created, CAST(blob AS BLOB) FROM inbox ORDER BY created, id",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .map_err(sql_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let Ok((id, created, blob)) = row else {
+                continue;
+            };
+            if let (Ok(id), Ok(created)) = (blob16(id), version_of(created)) {
+                out.push(InboxRow { id, created, blob });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn inbox_count(&self) -> Result<usize, VaultError> {
+        if !has_inbox(&self.conn)? {
+            return Ok(0);
+        }
+        let n: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM inbox", [], |r| r.get(0))
+            .map_err(sql_err)?;
+        usize::try_from(n).map_err(|_| VaultError::Corrupt)
+    }
+
+    /// When the entry arrived, if it's still waiting.
+    pub fn inbox_created(&self, id: &RowId) -> Result<Option<u64>, VaultError> {
+        if !has_inbox(&self.conn)? {
+            return Ok(None);
+        }
+        let created: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT created FROM inbox WHERE id = ?1",
+                [id.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        created.map(version_of).transpose()
+    }
+
     /// Copy the encrypted file to `dest` with SQLite's online backup. Gives up
     /// with `Busy` if the copy stays blocked, so the caller isn't held forever.
     pub fn backup_to(&self, dest: &Path) -> Result<(), VaultError> {
@@ -719,6 +895,11 @@ impl Store {
     #[doc(hidden)]
     pub fn backup_within(&self, dest: &Path, limit: Duration) -> Result<(), VaultError> {
         use rusqlite::backup::{Backup, StepResult};
+        if dest.exists() {
+            owner_only(dest).map_err(|_| VaultError::Io)?;
+        } else {
+            create_private(dest)?;
+        }
         let mut out = Connection::open(dest).map_err(sql_err)?;
         // This loop does the waiting, against `limit`; no per-step busy wait.
         out.busy_timeout(Duration::ZERO).map_err(sql_err)?;

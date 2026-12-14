@@ -3,11 +3,20 @@ import { BUILTIN_THEMES, customTheme, themeVars, type Scheme, type ThemeDef } fr
 import type { PrefsStore } from "./store";
 import type { Prefs, PrefsView, TextSize } from "./types";
 
+/** A patch, or one built from the preferences it applies to: a change that
+ *  depends on a list (add a theme) must be rebuilt on what was really saved. */
+export type PrefsChange = Partial<Prefs> | ((prefs: Prefs) => Partial<Prefs>);
+
+const applyChange = (prefs: Prefs, change: PrefsChange): Prefs => ({
+  ...prefs,
+  ...(typeof change === "function" ? change(prefs) : change),
+});
+
 interface PrefsCtx {
   prefs: Prefs;
   errors: PrefsView["shortcutErrors"];
   /** Merge and save. Resolves once saved; throws if the app refused. */
-  update(patch: Partial<Prefs>): Promise<void>;
+  update(change: PrefsChange): Promise<void>;
   store: PrefsStore;
   /** Built-in themes, then the user's own. */
   themes: ThemeDef[];
@@ -71,19 +80,20 @@ export function AppearanceProvider({ store, initial, children }: { store: PrefsS
   // screen shows that plus every change still in flight, so a failed save drops
   // only its own change and never restores another unsaved one.
   const confirmed = useRef(initial);
-  const inFlight = useRef<Partial<Prefs>[]>([]);
+  const inFlight = useRef<{ change: PrefsChange }[]>([]);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const update = useCallback(
-    (patch: Partial<Prefs>) => {
+    (change: PrefsChange) => {
       const show = () =>
-        setView({ ...confirmed.current, prefs: Object.assign({}, confirmed.current.prefs, ...inFlight.current) as Prefs });
-      inFlight.current.push(patch);
+        setView({ ...confirmed.current, prefs: inFlight.current.reduce((p, e) => applyChange(p, e.change), confirmed.current.prefs) });
+      const entry = { change };
+      inFlight.current.push(entry);
       show();
       const run = queue.current.then(async () => {
         try {
-          confirmed.current = await store.set({ ...confirmed.current.prefs, ...patch });
+          confirmed.current = await store.set(applyChange(confirmed.current.prefs, change));
         } finally {
-          inFlight.current.splice(inFlight.current.indexOf(patch), 1);
+          inFlight.current.splice(inFlight.current.indexOf(entry), 1);
           show();
         }
       });

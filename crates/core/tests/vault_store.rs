@@ -308,6 +308,51 @@ fn write_is_one_transaction() {
     );
 }
 
+/// Other accounts on the machine can't read the vault, its backups or the
+/// files SQLite keeps beside it (CI's umask 022 would make them 0644).
+#[cfg(unix)]
+#[test]
+fn vault_files_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let side = |p: &Path, s: &str| {
+        let mut o = p.as_os_str().to_os_string();
+        o.push(s);
+        PathBuf::from(o)
+    };
+    let (dir, path) = vault();
+    let (mut store, u, _sk) = Store::create(&path, PW, KDF).unwrap();
+    store.write(&u, &[put(1, "x")]).unwrap();
+    assert_eq!(mode(&path), 0o600);
+    let mut sidecars = 0;
+    for s in ["-wal", "-shm"] {
+        let p = side(&path, s);
+        if p.exists() {
+            sidecars += 1;
+            assert_eq!(mode(&p), 0o600, "{s}");
+        }
+    }
+    assert!(sidecars > 0, "WAL mode keeps -wal/-shm open");
+    let copy = dir.path().join("copy.drakos");
+    store.backup_to(&copy).unwrap();
+    assert_eq!(mode(&copy), 0o600);
+    // An existing backup file is tightened, not written through as it was.
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
+    store.backup_to(&copy).unwrap();
+    assert_eq!(mode(&copy), 0o600);
+    drop(store);
+    // A vault from before this: opening it tightens it.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    drop(Store::open(&path).unwrap());
+    assert_eq!(mode(&path), 0o600);
+    // A file that isn't a vault is left alone.
+    let other = dir.path().join("notes.txt");
+    std::fs::write(&other, "hello").unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(Store::open(&other).is_err());
+    assert_eq!(mode(&other), 0o644);
+}
+
 #[test]
 fn backup_is_a_working_vault() {
     let (dir, path) = vault();

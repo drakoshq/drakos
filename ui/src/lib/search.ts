@@ -60,8 +60,10 @@ export function searchAll(query: string, index: SearchIndex, ctx: SearchContext)
 
   const logins: LoginHit[] = [];
   for (const l of index.logins) {
-    const ranges = match(l.host, q) ?? (match(l.title, q) ? [] : null);
-    if (ranges) logins.push({ id: `login:${l.id}`, title: l.host, sub: l.username, ranges, loginId: l.id });
+    // Shown by its website (or its title when it has none); titles and usernames match too.
+    const shown = l.host || l.title;
+    const ranges = match(shown, q) ?? (match(l.title, q) || match(l.username, q) ? [] : null);
+    if (ranges) logins.push({ id: `login:${l.id}`, title: shown, sub: l.username, ranges, loginId: l.id });
   }
 
   const actions: Hit[] = [];

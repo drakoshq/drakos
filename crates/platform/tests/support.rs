@@ -8,13 +8,28 @@ use drakos_platform::ipc::{Endpoint, Handler, connect, serve};
 pub struct StatusHandler;
 
 impl Handler for StatusHandler {
-    fn handle(&self, _client: ClientKind, req: Request) -> Response {
+    fn handle(&self, _peer: &drakos_platform::ipc::Peer, req: Request) -> Response {
         match req {
             Request::Status {} => Response::Status {
                 app_version: "test".into(),
                 vault: VaultState::None,
             },
+            // An answer bigger than one frame (thousands of long names).
+            Request::ListSecretNames { project, .. } if project == "huge" => {
+                Response::SecretNames {
+                    names: (0..2000)
+                        .map(|i| drakos_core::ipc::NameInfo {
+                            name: format!("NAME_{i:04}_{}", "X".repeat(100)),
+                            set: true,
+                            inherited: false,
+                        })
+                        .collect(),
+                }
+            }
             Request::Hello { .. } => unreachable!("hello is handled by the transport"),
+            _ => Response::Error {
+                code: drakos_core::ipc::ErrorCode::BadRequest,
+            },
         }
     }
 }

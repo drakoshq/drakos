@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-login"
+description = "Enables the delete_login command without any pre-configured scope."
+commands.allow = ["delete_login"]
+
+[[permission]]
+identifier = "deny-delete-login"
+description = "Denies the delete_login command without any pre-configured scope."
+commands.deny = ["delete_login"]

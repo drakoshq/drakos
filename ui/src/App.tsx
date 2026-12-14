@@ -7,9 +7,9 @@ import type { VaultState } from "./backend/types";
 import { parseRoute, toHash, type Route } from "./lib/routes";
 import { CreateVault } from "./screens/CreateVault";
 import { EmergencyKit } from "./screens/EmergencyKit";
-import { Unlock } from "./screens/Unlock";
+import { GateBar, Unlock } from "./screens/Unlock";
 import { SecretsPage } from "./screens/secrets/SecretsPage";
-import { Logins } from "./screens/Logins";
+import { LoginsPage } from "./screens/logins/LoginsPage";
 import { ActivityPage } from "./screens/activity/ActivityPage";
 import { TaskDetail } from "./screens/activity/TaskDetail";
 import { SettingsPage } from "./screens/settings/SettingsPage";
@@ -39,6 +39,7 @@ export function App() {
   const [secretKey, setSecretKey] = useState<string | null>(null);
   const [pendingSecret, setPendingSecret] = useState<{ path: string[]; name: string } | null>(null);
   const [pendingAdd, setPendingAdd] = useState<string[] | null>(null);
+  const [searchPending, setSearchPending] = useState(false);
 
   useEffect(() => {
     backend.vaultState().then(setVault);
@@ -87,7 +88,29 @@ export function App() {
   // The tray's Lock item, auto-lock and lock on sleep: the app has already locked.
   const { store } = usePrefs();
   useEffect(() => store.onEvent("lock", () => vault === "unlocked" && void lock()), [store, lock, vault]);
-  useEffect(() => store.onEvent("locked", () => vault === "unlocked" && lockedUi()), [store, lockedUi, vault]);
+  // Global Search while locked: the shell isn't there to open it yet. Keep
+  // the request until it is (the shell handles it itself when unlocked).
+  useEffect(() => store.onEvent("open-search", () => vault !== "unlocked" && setSearchPending(true)), [store, vault]);
+
+  // Bumped by every confirmed lock, so an unlock still finishing (its Kit
+  // lookup) knows the vault locked under it and stops.
+  const lockGen = useRef(0);
+  // The event can be stale: a lock that released the session before emitting,
+  // with the user already back in. Apply it only if the app is still locked.
+  useEffect(
+    () =>
+      store.onEvent("locked", () => {
+        void backend
+          .vaultState()
+          .catch(() => "locked" as const)
+          .then((now) => {
+            if (now === "unlocked") return;
+            lockGen.current += 1;
+            if (vault === "unlocked") lockedUi();
+          });
+      }),
+    [store, lockedUi, vault, backend],
+  );
 
   // After an unlock or create reply, match what the app really has: a lock from
   // the tray or sleep can land while the request runs, and its event may arrive first.
@@ -98,17 +121,29 @@ export function App() {
   }, [backend, lockedUi]);
 
   // A new vault's Emergency Kit that wasn't confirmed: back to it.
-  const showPendingKit = useCallback(async () => {
-    const key = await backend.kitKey().catch(() => null);
-    if (!key) return false;
-    setSecretKey(key);
-    setVault("unlocked");
-    navigate({ name: "kit" });
-    return true;
-  }, [backend, navigate]);
+  const showKit = useCallback(
+    (key: string) => {
+      setSecretKey(key);
+      setVault("unlocked");
+      navigate({ name: "kit" });
+    },
+    [navigate],
+  );
 
   // Quit or close while the only copy of a new Secret Key is in memory.
-  useEffect(() => store.onEvent("kit-required", () => vault === "unlocked" && void showPendingKit()), [store, showPendingKit, vault]);
+  useEffect(
+    () =>
+      store.onEvent("kit-required", () => {
+        if (vault !== "unlocked") return;
+        void backend
+          .kitKey()
+          .then((key) => key && showKit(key))
+          .catch(() => {});
+      }),
+    [store, backend, showKit, vault],
+  );
+  // An agent's task arrived: Activity and its count re-read.
+  useEffect(() => store.onEvent("tasks-changed", () => vault === "unlocked" && setVersion((v) => v + 1)), [store, vault]);
 
   // Pointer and key activity keeps the vault open (throttled).
   const lastTouch = useRef(0);
@@ -144,8 +179,20 @@ export function App() {
           navigate({ name: "kit" });
         },
         unlocked: async () => {
+          const gen = lockGen.current;
           if (!(await stillUnlocked())) return;
-          if (await showPendingKit()) return;
+          // A failed lookup isn't "no Kit pending": opening the workspace
+          // could hide the only copy of a new Secret Key, or land on a vault
+          // that locked meanwhile.
+          let key: string | null;
+          try {
+            key = await backend.kitKey();
+          } catch (e) {
+            if (lockGen.current !== gen || !(await stillUnlocked())) return;
+            throw e;
+          }
+          if (lockGen.current !== gen) return;
+          if (key) return showKit(key);
           setVault("unlocked");
           navigate(home());
         },
@@ -161,11 +208,19 @@ export function App() {
         },
         pendingAdd,
         clearPendingAdd: () => setPendingAdd(null),
+        searchPending,
+        clearSearchPending: () => setSearchPending(false),
       },
-    [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd, stillUnlocked, showPendingKit],
+    [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd, searchPending, stillUnlocked, showKit, backend],
   );
 
-  if (!state || !route) return <div className="app" />;
+  // Still asking the app what state the vault is in: the window can already be moved and closed.
+  if (!state || !route)
+    return (
+      <div className="app">
+        <GateBar />
+      </div>
+    );
 
   return (
     <AppContext.Provider value={state}>
@@ -189,7 +244,7 @@ function Screen({ route }: { route: Route }) {
     case "secrets":
       return <SecretsPage project={route.project} />;
     case "logins":
-      return <Logins loginId={route.loginId} />;
+      return <LoginsPage filter={route.filter} loginId={route.loginId} />;
     case "activity":
       return <ActivityPage filter={route.filter} />;
     case "task":

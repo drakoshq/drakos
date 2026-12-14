@@ -33,6 +33,62 @@ async fn status_round_trip() {
     );
 }
 
+/// An answer too big for one frame is a typed error, and the connection
+/// stays open for the next request.
+#[tokio::test]
+async fn an_answer_too_large_for_a_frame_is_an_error_not_a_hang_up() {
+    let endpoint = start("too_large_answer").await;
+    let mut client = connect(&endpoint, ClientKind::Mcp).await.unwrap();
+    let resp = client
+        .request(Request::ListSecretNames {
+            agent: "t".into(),
+            project: "huge".into(),
+            env: "development".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        resp,
+        Response::Error {
+            code: ErrorCode::TooLarge
+        }
+    );
+    assert!(matches!(
+        client.request(Request::Status {}).await.unwrap(),
+        Response::Status { .. }
+    ));
+}
+
+/// A frame cut short (EOF inside the header or body) is a bad request, not a
+/// clean goodbye. Unix only: a named pipe can't close just its write side.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_truncated_frame_is_a_bad_request() {
+    for (tag, sent) in [
+        ("trunc_header", vec![1u8]),
+        ("trunc_body", {
+            let mut f = 10u32.to_le_bytes().to_vec();
+            f.extend_from_slice(b"abc");
+            f
+        }),
+    ] {
+        let endpoint = start(tag).await;
+        let mut raw = connect_raw(&endpoint).await.unwrap();
+        raw.write_all(&sent).await.unwrap();
+        raw.shutdown().await.unwrap();
+        let resp = tokio::time::timeout(Duration::from_secs(2), read_response(&mut raw))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp,
+            Response::Error {
+                code: ErrorCode::BadRequest
+            },
+            "{tag}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn not_running_is_reported() {
     let endpoint = Endpoint::for_test("not_running_is_reported").unwrap();
@@ -72,22 +128,26 @@ async fn oversized_length_closes_without_allocating() {
     let endpoint = start("oversized_length").await;
     let mut raw = connect_raw(&endpoint).await.unwrap();
     raw.write_all(&u32::MAX.to_le_bytes()).await.unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(1), async {
+    let (resp, rest, end) = tokio::time::timeout(Duration::from_secs(1), async {
         let resp = read_response(&mut raw).await;
         let mut rest = Vec::new();
-        let n = raw.read_to_end(&mut rest).await.unwrap_or(0);
-        (resp, n)
+        let end = raw.read_to_end(&mut rest).await.map_err(|e| e.kind());
+        (resp, rest, end)
     })
     .await
     .expect("server answered within 1 s");
     assert_eq!(
-        result,
-        (
-            Response::Error {
-                code: ErrorCode::BadRequest
-            },
-            0
-        )
+        resp,
+        Response::Error {
+            code: ErrorCode::BadRequest
+        }
+    );
+    // Nothing after the error, then the connection closed (EOF, or a broken
+    // pipe on Windows).
+    assert!(rest.is_empty(), "{} more bytes", rest.len());
+    assert!(
+        matches!(end, Ok(0) | Err(std::io::ErrorKind::BrokenPipe)),
+        "{end:?}"
     );
     assert!(MAX_FRAME < u32::MAX as usize);
 }
@@ -126,4 +186,44 @@ async fn refuses_insecure_socket_dir() {
         connect(&endpoint, ClientKind::Cli).await,
         Err(ConnectError::ForeignServer)
     ));
+}
+
+/// The app learns who connected from the OS, not from what the client says.
+#[tokio::test]
+async fn the_server_sees_the_clients_process() {
+    use drakos_platform::ipc::{Handler, Peer};
+    use std::sync::Mutex;
+    struct Record(Mutex<Option<Peer>>);
+    impl Handler for Record {
+        fn handle(&self, peer: &Peer, _req: Request) -> Response {
+            *self.0.lock().unwrap() = Some(peer.clone());
+            Response::Error {
+                code: ErrorCode::BadRequest,
+            }
+        }
+    }
+    let endpoint = Endpoint::for_test("peer_identity").unwrap();
+    let seen = Arc::new(Record(Mutex::new(None)));
+    let served = endpoint.clone();
+    let handler = seen.clone();
+    tokio::spawn(async move { serve(served, handler).await });
+    let mut client = None;
+    for _ in 0..100 {
+        if let Ok(c) = connect(&endpoint, ClientKind::Mcp).await {
+            client = Some(c);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    client.unwrap().request(Request::Status {}).await.unwrap();
+    let peer = seen.0.lock().unwrap().clone().unwrap();
+    assert_eq!(peer.kind, ClientKind::Mcp);
+    assert_eq!(peer.pid, Some(std::process::id()));
+    if cfg!(any(windows, target_os = "linux")) {
+        let me = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let exe = std::fs::canonicalize(peer.exe.clone().unwrap()).unwrap();
+        assert_eq!(exe, me);
+        // Whatever started this test binary (cargo, or a shell above it).
+        assert!(peer.program.is_some());
+    }
 }

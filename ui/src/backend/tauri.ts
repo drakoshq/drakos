@@ -1,20 +1,27 @@
 // The desktop app's backend: every call is an allow-listed Tauri command over
-// the real vault. Logins, agents and activity arrive in later steps, so they're
-// empty here.
+// the real vault.
 
 import { invoke } from "@tauri-apps/api/core";
-import { SETUP_COMMAND } from "./fake";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { SETUP_COMMANDS } from "../lib/setup";
 import type {
   AgentsView,
   Backend,
   EnvName,
   EnvPreview,
   LoginDetail,
+  LoginField,
+  LoginInput,
+  LoginOtp,
   LoginsView,
+  PasswordOptions,
   Saved,
   SearchIndex,
+  SetupAgent,
   SecretDetail,
   SecretsView,
+  Profile,
+  WindowApi,
   Settings,
   TaskDetail,
   TaskList,
@@ -32,7 +39,29 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   }
 }
 
+const tauriWindow: WindowApi = {
+  minimize: () => getCurrentWindow().minimize(),
+  toggleMaximize: () => getCurrentWindow().toggleMaximize(),
+  startDragging: () => getCurrentWindow().startDragging(),
+  close: () => getCurrentWindow().close(),
+  isMaximized: () => getCurrentWindow().isMaximized(),
+  onResized(cb) {
+    const off = getCurrentWindow().onResized(() => cb());
+    // Without a listener there's nothing to remove; neither failure matters.
+    off.catch(() => {});
+    return () =>
+      void off
+        .then(async (unlisten) => {
+          // Typed as returning nothing, but Tauri's unlisten is async.
+          await (unlisten() as unknown);
+        })
+        .catch(() => {});
+  },
+};
+
 export class TauriBackend implements Backend {
+  readonly window = tauriWindow;
+
   async vaultState() {
     return (await call<{ state: VaultState }>("vault_state")).state;
   }
@@ -153,27 +182,90 @@ export class TauriBackend implements Backend {
     return call<void>("restore_version", { project, name, env, index });
   }
 
-  async searchIndex(): Promise<SearchIndex> {
-    return { secrets: await call<SearchIndex["secrets"]>("search_index"), logins: [] };
+  searchIndex() {
+    return call<SearchIndex>("search_index");
   }
 
-  async logins(): Promise<LoginsView> {
-    return { logins: [], counts: { all: 0, favorites: 0, weak: 0 }, folders: [] };
+  logins() {
+    return call<LoginsView>("logins");
   }
 
-  async login(_id: string): Promise<LoginDetail> {
-    throw new Error("Not found");
+  login(id: string) {
+    return call<LoginDetail>("login_detail", { id });
   }
 
-  async tasks(): Promise<TaskList> {
-    return { tasks: [], counts: { all: 0, "needs-you": 0, running: 0, done: 0 } };
+  revealLogin(id: string) {
+    return call<string>("login_reveal", { id });
   }
 
-  async task(_id: string): Promise<TaskDetail> {
-    throw new Error("Not found");
+  loginOtp(id: string) {
+    return call<LoginOtp>("login_otp", { id });
   }
 
-  async decideTask() {}
+  copyLogin(id: string, field: LoginField) {
+    return call<{ clearsInSeconds: number }>("copy_login", { id, field });
+  }
+
+  createLogin(login: LoginInput) {
+    return call<string>("create_login", { login });
+  }
+
+  updateLogin(id: string, login: LoginInput) {
+    return call<void>("update_login", { id, login });
+  }
+
+  deleteLogin(id: string) {
+    return call<void>("delete_login", { id });
+  }
+
+  setLoginFavorite(id: string, favorite: boolean) {
+    return call<void>("set_login_favorite", { id, favorite });
+  }
+
+  restoreLoginPassword(id: string, index: number) {
+    return call<void>("restore_login_password", { id, index });
+  }
+
+  openLoginUrl(id: string, index: number) {
+    return call<void>("open_login_url", { id, index });
+  }
+
+  generatePassword(options: PasswordOptions) {
+    return call<string>("generate_password", { options });
+  }
+
+  createLoginFolder(name: string) {
+    return call<void>("create_login_folder", { name });
+  }
+
+  renameLoginFolder(name: string, to: string) {
+    return call<void>("rename_login_folder", { name, to });
+  }
+
+  deleteLoginFolder(name: string) {
+    return call<void>("delete_login_folder", { name });
+  }
+
+  tasks() {
+    return call<TaskList>("tasks");
+  }
+
+  task(id: string) {
+    return call<TaskDetail>("task", { id });
+  }
+
+  decideTask(id: string, decision: "approve" | "deny", alwaysAllow: boolean, fingerprint: string | null) {
+    return call<void>("decide_task", { id, decision, alwaysAllow, fingerprint });
+  }
+
+  profile() {
+    return call<Profile | null>("profile");
+  }
+
+  setProfile(p: Profile) {
+    const picture = p.picture === null ? null : p.picture.slice(p.picture.indexOf(",") + 1);
+    return call<void>("set_profile", { profile: { ...p, picture } });
+  }
 
   settings() {
     return call<Settings>("settings");
@@ -183,13 +275,15 @@ export class TauriBackend implements Backend {
     return call<void>("update_setting", { key, value });
   }
 
-  async agents(): Promise<AgentsView> {
-    return { mcpReady: false, agents: [], alwaysAllowed: [] };
+  agents() {
+    return call<AgentsView>("agents");
   }
 
-  async removeAlwaysAllowed() {}
+  removeAlwaysAllowed(id: string) {
+    return call<void>("remove_rule", { id });
+  }
 
-  async copySetupCommand() {
-    return SETUP_COMMAND;
+  async copySetupCommand(agent: SetupAgent) {
+    return SETUP_COMMANDS[agent];
   }
 }

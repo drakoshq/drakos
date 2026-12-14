@@ -10,10 +10,12 @@ interface FieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "onChan
   secret?: boolean;
   initiallyVisible?: boolean;
   trailing?: ReactNode;
+  /** Fixed text before the value, like the "@" of a username. */
+  leading?: ReactNode;
   labelStyle?: CSSProperties;
 }
 
-export function Field({ label, value, onChange, error, secret, initiallyVisible, trailing, labelStyle, ...rest }: FieldProps) {
+export function Field({ label, value, onChange, error, secret, initiallyVisible, trailing, leading, labelStyle, ...rest }: FieldProps) {
   const id = useId();
   const errorId = `${id}-error`;
   // The visible error is the field's description too, after any the caller gave.
@@ -25,6 +27,7 @@ export function Field({ label, value, onChange, error, secret, initiallyVisible,
         {label}
       </label>
       <div className={`input${error ? " err" : ""}`}>
+        {leading}
         <input
           id={id}
           className="v"

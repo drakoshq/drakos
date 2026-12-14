@@ -1,6 +1,15 @@
 /* Components, ported one-to-one from build.py. */
 /* top bar + tabs */
 .top{height:52px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--line)}
+/* our own window frame: Mac-style buttons, grey until the pointer is over them */
+.wc{display:flex;gap:8px;flex:none;margin-right:4px}
+.wc button{width:12px;height:12px;border-radius:50%;padding:0;display:grid;place-items:center;background:var(--g500);color:transparent}
+/* hover, or keyboard focus (:focus-visible): a mouse click leaves focus behind and must not keep the colours */
+.wc:hover .wc-close,.wc:has(:focus-visible) .wc-close{background:#ff5f57}.wc:hover .wc-min,.wc:has(:focus-visible) .wc-min{background:#febc2e}.wc:hover .wc-max,.wc:has(:focus-visible) .wc-max{background:#28c840}
+.wc:hover button,.wc:has(:focus-visible) button{color:rgba(0,0,0,.6)}.wc button:focus-visible{border-radius:50%}
+.gatebar{height:52px;flex:none;display:flex;align-items:center;padding:0 16px}
+.top,.gatebar{user-select:none;-webkit-user-select:none}
+.gate{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
 .mark{width:22px;height:22px;color:var(--text);display:grid;place-items:center}.mark svg{width:100%;height:100%;display:block}
 .xicon{width:20px;height:20px;border-radius:5px;background:var(--bg100);border:1px solid var(--g400);display:grid;place-items:center;color:var(--g1000)}.xicon svg{width:16px;height:16px}
 .crumbs{display:flex;align-items:center;gap:8px;color:var(--muted)}.crumbs .sep{color:var(--faint)}.crumbs b{font-weight:500;color:var(--text)}
@@ -13,12 +22,24 @@
 .count{min-width:18px;height:18px;border-radius:9px;background:var(--text);color:var(--ontext);font-size:11px;font-weight:600;display:grid;place-items:center;padding:0 5px}
 /* layout */
 .body{flex:1;display:flex;min-height:0}
-.side{width:232px;flex:none;border-right:1px solid var(--line);background:var(--side);padding:12px 8px;display:flex;flex-direction:column;gap:1px;overflow-y:auto}
-.side>*{flex-shrink:0}
+.side{width:232px;flex:none;border-right:1px solid var(--line);background:var(--side);display:flex;flex-direction:column;min-height:0}
+.sidenav{flex:1;min-height:0;padding:12px 8px;display:flex;flex-direction:column;gap:1px;overflow-y:auto}
+.sidenav>*{flex-shrink:0}
+/* the profile, pinned under the navigation */
+.mewrap{flex:none;min-height:57px;padding:8px;border-top:1px solid var(--line)}
+.me{height:40px;display:flex;align-items:center;gap:10px;padding:0 8px;border-radius:6px;color:var(--muted);min-width:0}
+.me:hover{background:var(--hover);color:var(--text)}
+.me-who{display:flex;flex-direction:column;min-width:0;line-height:1.25}
+.me-name{font-size:14px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.me-user{font-size:13px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.av{flex:none;border-radius:50%;background:var(--g300);color:var(--muted);display:grid;place-items:center;font-weight:500;overflow:hidden}
+.av img{width:100%;height:100%;object-fit:cover;display:block}
+.input .pre{color:var(--dim);margin-right:-4px}
+.fhint{font-size:13px;color:var(--dim);margin-top:6px}
 .sh{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0 8px;color:var(--dim);margin-top:6px}
 .ni{height:32px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:6px;color:var(--muted);font-size:14px}
 .ni.on{background:var(--sel);color:var(--text)}.ni .n{margin-left:auto;font-size:13px;color:var(--dim)}
-.ni .chev{width:14px;color:var(--faint);display:grid;place-items:center}
+.ni .chev{width:20px;height:20px;flex:none;margin-right:-4px;border-radius:4px;color:var(--faint);display:grid;place-items:center}.ni .chev:hover{color:var(--text)}
 .ni.sub{padding-left:30px}
 main{flex:1;min-width:0;padding:24px 28px;position:relative}
 .phead{display:flex;align-items:center;gap:12px;margin-bottom:20px}
@@ -82,6 +103,7 @@ main{flex:1;min-width:0;padding:24px 28px;position:relative}
 .db{padding:20px;flex:1 1 auto;min-height:0;overflow-y:auto}.df{display:flex;flex:none;justify-content:flex-end;gap:8px;padding:14px 20px;border-top:1px solid var(--line)}
 .toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);height:36px;padding:0 14px;border-radius:10px;background:var(--text);color:var(--ontext);display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;box-shadow:0 10px 30px var(--shadow)}
 .toast .x{color:var(--g800)}
+.toast.err svg{color:var(--bad)}
 /* misc */
 .tile{width:28px;height:28px;border-radius:7px;background:var(--g100);border:1px solid var(--line2);display:grid;place-items:center;font-size:12px;font-weight:600;color:var(--muted);flex:none}
 .tile.lg{width:44px;height:44px;border-radius:10px;font-size:18px}
@@ -121,14 +143,19 @@ mark{background:none;color:var(--text);text-decoration:underline;text-decoration
 textarea.paste{width:100%;resize:none;font-size:14px;line-height:24px;display:block}
 .input.pasted{display:block;width:100%;height:auto;min-height:142px;padding:10px 12px;text-align:left;cursor:text}
 main{overflow-y:auto}
-.palette{position:absolute;left:50%;top:96px;transform:translateX(-50%);width:640px;max-width:calc(100vw - 32px);z-index:10}
+.palette{position:absolute;left:50%;top:96px;transform:translateX(-50%);width:640px;max-width:calc(100vw - 32px);z-index:10;display:flex;flex-direction:column;max-height:calc(100vh - 120px)}
+.palette>.row{flex-shrink:0}
+.palette .plist{flex:1 1 auto;min-height:0;overflow-y:auto}
 .pinput{font-size:16px;line-height:24px}
 .prow{cursor:pointer}
 .palette .row.gap6 .kbd{margin-right:0}
 .lrow:hover{background:var(--hover)}
 .card.l13.dim{color:var(--dim)}
 /* the field box (.input) draws the ring; inner controls must not add a second */
-.input input:focus-visible,.input textarea:focus-visible,.pinput:focus-visible{box-shadow:none}
+.input input:focus-visible,.input textarea:focus-visible{box-shadow:none}
+/* Search's field has no box: its row shows the focus instead */
+.pinput:focus-visible{box-shadow:none}
+.palette>.row:has(.pinput:focus-visible){box-shadow:inset 0 -2px 0 var(--acc)}
 /* appearance */
 .schemes{display:flex;gap:12px;align-items:stretch}
 .scard{flex:1;border-radius:12px;padding:8px 8px 10px;background:var(--raised);border:1px solid var(--line2);display:flex;flex-direction:column;gap:9px;align-items:stretch;text-align:center;color:var(--muted)}
@@ -171,6 +198,7 @@ main{overflow-y:auto}
 .ni:hover .niact,.ni:focus-within .niact,.ni .niact:has([aria-expanded=true]){opacity:1}
 .ni:has(.niact [aria-expanded=true]){z-index:5}
 .ni.hasact:hover .n,.ni.hasact:focus-within .n{visibility:hidden}
+.ni.haschev .niact{right:24px}
 .hist{position:relative}
 .hist .hact{position:absolute;right:0;top:6px;opacity:0;background:var(--side)}
 .hist:hover .hact,.hist:focus-within .hact{opacity:1}

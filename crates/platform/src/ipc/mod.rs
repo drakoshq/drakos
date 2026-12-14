@@ -9,6 +9,7 @@
 //! `MAX_FRAME` is ever read.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +28,14 @@ use unix as sys;
 mod windows;
 #[cfg(windows)]
 use windows as sys;
+#[cfg(windows)]
+pub(crate) use windows::create_private_file;
+#[cfg(all(windows, test))]
+pub(crate) use windows::file_dacl_sddl;
+#[cfg(all(windows, test))]
+pub(crate) fn current_user_sid_string() -> std::io::Result<String> {
+    windows::current_user_sid()
+}
 
 /// A connection opened without the `Hello` handshake. Tests use it to send raw bytes.
 #[doc(hidden)]
@@ -65,9 +74,59 @@ impl Endpoint {
     }
 }
 
+/// Who is on the other end of a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    /// What the client says it is (its `Hello`). Not proof of anything.
+    pub kind: ClientKind,
+    /// The connecting process, from the OS.
+    pub pid: Option<u32>,
+    /// That process's executable, from the OS.
+    pub exe: Option<PathBuf>,
+    /// The program that started it, skipping shells, from the OS. For
+    /// `drakos mcp` this is the agent (Claude Code, Codex).
+    pub program: Option<PathBuf>,
+}
+
+impl Peer {
+    fn identify(kind: ClientKind, pid: Option<u32>) -> Peer {
+        Peer {
+            kind,
+            pid,
+            exe: pid.and_then(sys::process_exe),
+            program: pid.and_then(launcher),
+        }
+    }
+}
+
+/// Shells sit between an agent and the commands it starts.
+fn is_shell(exe: &Path) -> bool {
+    let name = exe.to_string_lossy().to_ascii_lowercase();
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let stem = base.strip_suffix(".exe").unwrap_or(base);
+    matches!(
+        stem,
+        "cmd" | "powershell" | "pwsh" | "sh" | "bash" | "zsh" | "dash" | "fish"
+    )
+}
+
+/// The nearest ancestor of `pid` that isn't a shell.
+fn launcher(pid: u32) -> Option<PathBuf> {
+    let mut cur = pid;
+    for _ in 0..4 {
+        let parent = sys::parent_pid(cur)?;
+        let exe = sys::process_exe(parent)?;
+        if !is_shell(&exe) {
+            return Some(exe);
+        }
+        cur = parent;
+    }
+    None
+}
+
 /// Answers requests after the handshake. `Hello` never reaches it.
 pub trait Handler: Send + Sync + 'static {
-    fn handle(&self, client: ClientKind, req: Request) -> Response;
+    fn handle(&self, peer: &Peer, req: Request) -> Response;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -98,7 +157,9 @@ pub enum ConnectError {
 pub async fn serve(endpoint: Endpoint, handler: Arc<dyn Handler>) -> Result<(), ServeError> {
     sys::serve(&endpoint.addr, move |stream| {
         let handler = handler.clone();
-        tokio::spawn(handle_connection(stream, handler));
+        // Asked now, while the connection is certainly the client's own.
+        let pid = sys::peer_pid(&stream);
+        tokio::spawn(handle_connection(stream, pid, handler));
     })
     .await
 }
@@ -181,18 +242,25 @@ where
     S: AsyncRead + Unpin,
     T: serde::de::DeserializeOwned,
 {
+    // A clean end is EOF before any byte of a frame; EOF inside a header or
+    // body is a broken frame.
     let mut header = [0u8; 4];
-    match stream.read_exact(&mut header).await {
+    match stream.read(&mut header[..1]).await {
+        Ok(0) => return Ok(None),
         Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(_) => return Err(ReadError::Io),
     }
+    let truncated = |e: io::Error| match e.kind() {
+        io::ErrorKind::UnexpectedEof => ReadError::Frame,
+        _ => ReadError::Io,
+    };
+    stream
+        .read_exact(&mut header[1..])
+        .await
+        .map_err(truncated)?;
     let len = body_len(header).map_err(|_| ReadError::Frame)?;
     let mut body = vec![0u8; len];
-    stream
-        .read_exact(&mut body)
-        .await
-        .map_err(|_| ReadError::Io)?;
+    stream.read_exact(&mut body).await.map_err(truncated)?;
     decode(&body)
         .map(Some)
         .map_err(|_: FrameError| ReadError::Frame)
@@ -213,7 +281,7 @@ async fn reject<S: AsyncWrite + Unpin>(stream: &mut S, code: ErrorCode) {
     let _ = stream.shutdown().await;
 }
 
-async fn handle_connection<S>(mut stream: S, handler: Arc<dyn Handler>)
+async fn handle_connection<S>(mut stream: S, pid: Option<u32>, handler: Arc<dyn Handler>)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -230,6 +298,7 @@ where
         Ok(Err(ReadError::Frame)) => return reject(&mut stream, ErrorCode::BadRequest).await,
         _ => return,
     };
+    let peer = Peer::identify(client, pid);
     let hello = Response::Hello {
         app_version: drakos_core::VERSION.to_string(),
         protocol: PROTOCOL,
@@ -246,8 +315,16 @@ where
             Ok(Err(ReadError::Frame)) => return reject(&mut stream, ErrorCode::BadRequest).await,
             _ => return,
         };
-        let resp = handler.handle(client, req);
-        if write_frame(&mut stream, &resp).await.is_err() {
+        let resp = handler.handle(&peer, req);
+        // An answer too big for one frame is an error the client can read,
+        // not a dropped connection.
+        let bytes = encode(&resp).or_else(|_| {
+            encode(&Response::Error {
+                code: ErrorCode::TooLarge,
+            })
+        });
+        let Ok(bytes) = bytes else { return };
+        if stream.write_all(&bytes).await.is_err() || stream.flush().await.is_err() {
             return;
         }
     }
@@ -256,6 +333,21 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shells_are_skipped() {
+        for s in [
+            r"C:\Windows\System32\cmd.exe",
+            "/bin/bash",
+            "/usr/bin/pwsh",
+            "PowerShell.EXE",
+        ] {
+            assert!(is_shell(Path::new(s)), "{s}");
+        }
+        for s in [r"C:\Users\a\claude.exe", "/usr/bin/node", "codex"] {
+            assert!(!is_shell(Path::new(s)), "{s}");
+        }
+    }
 
     /// A server that accepts connections and never answers (a stopped or wedged app).
     async fn silent_server(tag: &str) -> Endpoint {

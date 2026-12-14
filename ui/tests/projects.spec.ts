@@ -192,8 +192,24 @@ test("a well-formed but wrong Secret Key doesn't blame the password", async ({ p
   await expect(page.getByText("Wrong password or Secret Key")).toBeVisible();
 });
 
-type Hook = { emit(name: string): void };
-const emitLocked = (page: Page) => page.evaluate(() => (window as unknown as { __drakosPrefs: Hook }).__drakosPrefs.emit("locked"));
+type Hook = { __drakosPrefs: { emit(name: string): void }; __drakosBackend: { lock(): Promise<void> } };
+/** The app locks (tray, auto-lock, sleep), then tells the window. */
+const emitLocked = (page: Page) =>
+  page.evaluate(async () => {
+    const w = window as unknown as Hook;
+    await w.__drakosBackend.lock();
+    w.__drakosPrefs.emit("locked");
+  });
+
+test("a stale locked event doesn't close a vault that's open", async ({ page }) => {
+  await unlock(page);
+  // A lock from an earlier session, announced after the user was back in.
+  await page.evaluate(() => (window as unknown as Hook).__drakosPrefs.emit("locked"));
+  // Long enough for the window to ask the app and act on the answer.
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("button", { name: "Add" })).toBeVisible();
+  await expect(page.getByLabel("Master password")).toHaveCount(0);
+});
 
 test("the app locking clears a revealed value and an open dialog", async ({ page }) => {
   await unlock(page);
@@ -215,6 +231,20 @@ test("the app locking clears a revealed value and an open dialog", async ({ page
 });
 
 type Emit = { __drakosPrefs: { emit(name: string): void } };
+
+test("a failed Kit lookup keeps the unlock screen instead of opening the vault", async ({ page }) => {
+  await page.clock.setFixedTime(FAKE_NOW);
+  await page.goto("/#/unlock");
+  await page.evaluate(() => {
+    const b = (window as unknown as { __drakosBackend: { kitKey(): Promise<string | null> } }).__drakosBackend;
+    b.kitKey = () => Promise.reject(new Error("Couldn't read the vault"));
+  });
+  await page.getByLabel("Master password").fill(FAKE_PASSWORD);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect(page.getByText("Couldn't read the vault")).toBeVisible();
+  await expect(page.getByLabel("Master password")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add" })).toHaveCount(0);
+});
 
 test("a pending Emergency Kit comes back after a lock and unlock", async ({ page }) => {
   await page.goto("/?fresh=1");
@@ -257,4 +287,54 @@ test("a chosen option says it's chosen", async ({ page }) => {
   await dialog.getByTitle("Environment").click();
   await expect(page.getByRole("menuitemradio", { name: "Production" })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("menuitemradio", { name: "Staging" })).toHaveAttribute("aria-checked", "false");
+});
+
+const row = (page: Page, name: string) => side(page).locator(".ni", { has: page.getByRole("link", { name: new RegExp(`^${name}(?![a-z-])`) }) }).first();
+const left = async (l: ReturnType<Page["locator"]>) => (await l.boundingBox())!.x;
+
+test("rows line up with their heading", async ({ page }) => {
+  await unlock(page);
+  const head = side(page).getByText("Projects", { exact: true });
+  const headText = await head.evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el.firstChild!);
+    return r.getBoundingClientRect().x;
+  });
+  expect(Math.abs((await left(row(page, "ledger").locator("svg").first())) - headText)).toBeLessThanOrEqual(1);
+});
+
+test("chevron only with subfolders, at the end", async ({ page }) => {
+  await unlock(page);
+  const harbor = row(page, "harbor");
+  const chev = harbor.getByRole("button", { name: /^(Expand|Collapse) harbor$/ });
+  await expect(chev).toHaveCount(1);
+  expect(await left(chev)).toBeGreaterThan(await left(harbor.locator(".n")));
+  await expect(row(page, "ledger").getByRole("button", { name: /^(Expand|Collapse)/ })).toHaveCount(0);
+});
+
+test("subfolder labels line up with the parent's label", async ({ page }) => {
+  await unlock(page);
+  const harbor = row(page, "harbor");
+  await harbor.getByRole("button", { name: "Expand harbor" }).click();
+  const parent = await left(harbor.locator(".nilabel"));
+  expect(Math.abs((await left(row(page, "mobile").locator(".nilabel"))) - parent)).toBeLessThanOrEqual(1);
+});
+
+test("row menu and chevron don't overlap", async ({ page }) => {
+  await unlock(page);
+  const harbor = row(page, "harbor");
+  await harbor.hover();
+  const menu = (await harbor.getByRole("button", { name: "harbor actions" }).boundingBox())!;
+  const chev = (await harbor.getByRole("button", { name: /^(Expand|Collapse) harbor$/ }).boundingBox())!;
+  expect(menu.x + menu.width <= chev.x || chev.x + chev.width <= menu.x).toBe(true);
+});
+
+test("title shown once", async ({ page }) => {
+  await unlock(page);
+  const head = page.locator("main .phead");
+  await expect(head.locator("h1")).toHaveText("api");
+  await expect(head.getByText("acme / api")).toHaveCount(0);
+  await page.getByRole("link", { name: /portfolio/ }).click();
+  await expect(page.getByText("No secrets yet")).toBeVisible();
+  await expect(page.locator("main .phead").getByText("No secrets", { exact: true })).toHaveCount(0);
 });

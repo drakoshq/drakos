@@ -17,24 +17,57 @@ const DRIFT: Duration = Duration::from_secs(5);
 
 pub struct SleepDetector {
     last: Option<(SystemTime, Instant)>,
+    ahead: Duration,
 }
 
 impl SleepDetector {
+    /// Starts from now, so a suspend before the first tick still counts.
     pub fn new() -> Self {
-        SleepDetector { last: None }
+        Self::starting_at(SystemTime::now(), Instant::now())
+    }
+
+    /// Starts from the given clocks (tests).
+    pub fn starting_at(wall: SystemTime, mono: Instant) -> Self {
+        SleepDetector {
+            last: Some((wall, mono)),
+            ahead: Duration::ZERO,
+        }
+    }
+
+    /// How far the wall clock has run ahead of the monotonic clock since the
+    /// last tick, without ticking: time asleep the next tick will report.
+    pub fn pending_ahead(&self, wall: SystemTime, mono: Instant) -> Duration {
+        self.last.map_or(Duration::ZERO, |(lw, lm)| {
+            wall.duration_since(lw)
+                .unwrap_or(Duration::ZERO)
+                .saturating_sub(mono.saturating_duration_since(lm))
+        })
     }
 
     /// `true` when the machine slept since the last tick: either clock jumped
     /// over 30 s, or the wall clock ran over 5 s ahead of the monotonic one. A
     /// wall clock set backwards never counts.
     pub fn tick(&mut self, wall: SystemTime, mono: Instant) -> bool {
-        let slept = self.last.is_some_and(|(lw, lm)| {
-            let wall_gap = wall.duration_since(lw).unwrap_or(Duration::ZERO);
-            let mono_gap = mono.saturating_duration_since(lm);
-            wall_gap > GAP || mono_gap > GAP || wall_gap.saturating_sub(mono_gap) > DRIFT
-        });
+        let (slept, ahead) = match self.last {
+            Some((lw, lm)) => {
+                let wall_gap = wall.duration_since(lw).unwrap_or(Duration::ZERO);
+                let mono_gap = mono.saturating_duration_since(lm);
+                let ahead = wall_gap.saturating_sub(mono_gap);
+                (wall_gap > GAP || mono_gap > GAP || ahead > DRIFT, ahead)
+            }
+            None => (false, Duration::ZERO),
+        };
         self.last = Some((wall, mono));
+        self.ahead = ahead;
         slept
+    }
+
+    /// How far the wall clock ran ahead of the monotonic clock between the
+    /// last two ticks: time spent suspended where the monotonic clock stops
+    /// (Linux, macOS). A wall clock set forward counts too, which only makes
+    /// an idle timer end sooner.
+    pub fn ahead(&self) -> Duration {
+        self.ahead
     }
 }
 
@@ -99,10 +132,20 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime};
 
     fn start() -> (SleepDetector, SystemTime, Instant) {
-        let mut d = SleepDetector::new();
         let (w, m) = (SystemTime::now(), Instant::now());
-        assert!(!d.tick(w, m), "the first tick is never sleep");
+        let mut d = SleepDetector::starting_at(w, m);
+        assert!(!d.tick(w, m), "no time passed");
         (d, w, m)
+    }
+
+    #[test]
+    fn a_suspend_before_the_first_tick_counts() {
+        let (w, m) = (SystemTime::now(), Instant::now());
+        let mut d = SleepDetector::starting_at(w, m);
+        let s = |n| Duration::from_secs(n);
+        assert_eq!(d.pending_ahead(w + s(65), m + s(5)), s(60));
+        assert!(d.tick(w + s(65), m + s(5)));
+        assert_eq!(d.ahead(), s(60));
     }
 
     #[test]
@@ -136,6 +179,19 @@ mod tests {
         }
         // A slow tick under 30 s is still not sleep.
         assert!(!d.tick(w + Duration::from_secs(125), m + Duration::from_secs(125)));
+    }
+
+    #[test]
+    fn reports_how_far_the_wall_clock_ran_ahead() {
+        let (mut d, w, m) = start();
+        let s = |n| Duration::from_secs(n);
+        d.tick(w + s(65), m + s(5));
+        assert_eq!(d.ahead(), s(60));
+        d.tick(w + s(70), m + s(10));
+        assert_eq!(d.ahead(), Duration::ZERO);
+        // Set backwards: nothing ran ahead.
+        d.tick(w - s(3600), m + s(15));
+        assert_eq!(d.ahead(), Duration::ZERO);
     }
 
     #[test]

@@ -5,7 +5,8 @@ export type EnvName = "Development" | "Staging" | "Production";
 export const ENVS: EnvName[] = ["Development", "Staging", "Production"];
 
 export type VaultState = "none" | "locked" | "unlocked";
-export type Actor = "Claude" | "Codex" | "You" | "Extension";
+/** "Agent": an MCP agent other than Claude Code or Codex. */
+export type Actor = "Claude" | "Codex" | "You" | "Extension" | "Agent";
 export type EnvSet = Record<EnvName, boolean>;
 
 export interface ProjectNode {
@@ -65,21 +66,48 @@ export interface EnvPreview {
   errors: { line: number; message: string }[];
 }
 
+/** How a website matches a page for autofill: its registrable domain, or the exact host. */
+export type MatchRule = "domain" | "host";
+
+export interface LoginUrl {
+  url: string;
+  rule: MatchRule;
+}
+
+/** A login in a list: never its password or one-time-code key. */
 export interface LoginSummary {
   id: string;
   title: string;
   username: string;
+  /** The first website's host ("" when it has none). */
+  host: string;
   tile: string;
   favorite: boolean;
   weak: boolean;
-  folder: string;
+  folder: string | null;
+}
+
+export interface LoginOtp {
+  code: string;
+  period: number;
+  secondsLeft: number;
+}
+
+/** One stored password, newest first. */
+export interface PasswordVersion {
+  index: number;
+  at: string;
+  by: Actor;
+  current: boolean;
 }
 
 export interface LoginDetail extends LoginSummary {
-  host: string;
-  otp: { code: string; period: number } | null;
+  urls: LoginUrl[];
+  hasPassword: boolean;
+  otp: LoginOtp | null;
   notes: string;
   updatedAt: string;
+  history: PasswordVersion[];
 }
 
 export interface LoginsView {
@@ -88,35 +116,73 @@ export interface LoginsView {
   folders: { name: string; count: number }[];
 }
 
-export type TaskStatus = "needs-you" | "running" | "done" | "denied";
+/** What a save does to the one-time code. The key is never read back. */
+export type TotpInput = { kind: "keep" } | { kind: "remove" } | { kind: "set"; key: string };
+
+/** A login as the add and edit dialogs send it. `password: null` keeps the current one. */
+export interface LoginInput {
+  title: string;
+  urls: LoginUrl[];
+  username: string;
+  password: string | null;
+  totp: TotpInput;
+  notes: string;
+  folder: string | null;
+}
+
+export interface PasswordOptions {
+  length: number;
+  lowercase: boolean;
+  uppercase: boolean;
+  digits: boolean;
+  symbols: boolean;
+}
+
+export type LoginField = "username" | "password" | "otp";
+
+export type TaskStatus = "needs-you" | "running" | "done" | "denied" | "expired";
 
 export interface TaskSummary {
   id: string;
   title: string;
   destination: string;
   by: Actor;
+  /** The name the agent gave. Self-reported, not verified. */
+  agentName: string;
   status: TaskStatus;
   at: string;
 }
 
-export interface TaskStep {
-  state: "done" | "waiting" | "todo";
-  title: string;
-  sub: string;
-  action?: string;
-}
-
 export interface TaskDetail extends TaskSummary {
-  agentName: string;
+  /** "add": add_secret, carries one sealed value. "request": request_secret, waits for the extension. */
+  kind: "add" | "request";
+  /** The agent's own words: untrusted, shown for context only. */
   quote: string;
-  steps: TaskStep[];
-  approval: { names: string[]; to: string; from: string; site: string; project: string } | null;
-  decision: "approved" | "denied" | null;
+  names: string[];
+  /** Names that would replace a value (or override an inherited one). */
+  replaces: string[];
+  project: string[];
+  env: EnvName;
+  site: string | null;
+  /** The program the OS says started `drakos mcp` (verified, unlike the name). */
+  program: string | null;
+  resolvedAt: string | null;
+  decidedBy: "you" | "rule" | "expiry" | null;
+  canAlwaysAllow: boolean;
+  /** What the approval card shows; approving needs it back. Null once answered. */
+  fingerprint: string | null;
 }
 
 export interface TaskList {
   tasks: TaskSummary[];
   counts: { all: number; "needs-you": number; running: number; done: number };
+}
+
+/** The vault owner, shown in the sidebar. `picture` is a data URL. */
+export interface Profile {
+  fullName: string;
+  username: string;
+  picture: string | null;
 }
 
 export interface Settings {
@@ -132,9 +198,13 @@ export interface Settings {
 
 export interface AgentsView {
   mcpReady: boolean;
-  agents: { id: string; name: string; activeAt: string }[];
-  alwaysAllowed: { id: string; site: string; target: string; agent: string; since: string }[];
+  agents: { id: string; name: string; program: string | null; activeAt: string }[];
+  /** "Always allow" rules: one site, agent and program, one project and environment, until they expire. */
+  alwaysAllowed: { id: string; site: string; target: string; agent: string; program: string; since: string; until: string }[];
 }
+
+/** Agents with a known setup command. */
+export type SetupAgent = "Claude Code" | "Codex";
 
 export interface SearchIndex {
   secrets: { name: string; path: string[]; set: EnvSet }[];
@@ -145,7 +215,21 @@ export type UnlockResult = { ok: true } | { ok: false; error: "wrong-password" |
 export type Saved = "saved" | "cancelled";
 
 /** Methods reject with an Error whose message is a few words for the user ("Name taken"). */
+/** The app window, for our own title bar buttons. */
+export interface WindowApi {
+  minimize(): Promise<void>;
+  toggleMaximize(): Promise<void>;
+  /** Hands the pointer to the system to move the window (call while the button is held). */
+  startDragging(): Promise<void>;
+  /** Asks to close: the app decides whether that hides, quits or shows the Emergency Kit. */
+  close(): Promise<void>;
+  isMaximized(): Promise<boolean>;
+  /** Calls back whenever the window's size changes. Returns the unsubscribe. */
+  onResized(cb: () => void): () => void;
+}
+
 export interface Backend {
+  readonly window: WindowApi;
   vaultState(): Promise<VaultState>;
   /** Locked, and this device's keychain doesn't hold the Secret Key. */
   needsSecretKey(): Promise<boolean>;
@@ -192,14 +276,38 @@ export interface Backend {
 
   logins(): Promise<LoginsView>;
   login(id: string): Promise<LoginDetail>;
+  /** The only way a login's password reaches the screen. */
+  revealLogin(id: string): Promise<string>;
+  loginOtp(id: string): Promise<LoginOtp>;
+  /** Copied by the app: kept out of clipboard history, cleared on schedule. */
+  copyLogin(id: string, field: LoginField): Promise<{ clearsInSeconds: number }>;
+  /** Returns the new login's id. */
+  createLogin(input: LoginInput): Promise<string>;
+  /** A new password is kept in history with the old ones. */
+  updateLogin(id: string, input: LoginInput): Promise<void>;
+  deleteLogin(id: string): Promise<void>;
+  setLoginFavorite(id: string, favorite: boolean): Promise<void>;
+  /** Appends a copy of an old password; history is never rewritten. */
+  restoreLoginPassword(id: string, index: number): Promise<void>;
+  /** Opens the login's `index`th website in the browser. */
+  openLoginUrl(id: string, index: number): Promise<void>;
+  generatePassword(options: PasswordOptions): Promise<string>;
+  createLoginFolder(name: string): Promise<void>;
+  renameLoginFolder(name: string, to: string): Promise<void>;
+  /** Its logins stay, in no folder. */
+  deleteLoginFolder(name: string): Promise<void>;
 
   tasks(): Promise<TaskList>;
   task(id: string): Promise<TaskDetail>;
-  decideTask(id: string, decision: "approve" | "deny", alwaysAllow: boolean): Promise<void>;
+  /** Approving needs the fingerprint the card showed; it rejects ("This request changed…") if the request changed since. */
+  decideTask(id: string, decision: "approve" | "deny", alwaysAllow: boolean, fingerprint: string | null): Promise<void>;
 
+  profile(): Promise<Profile | null>;
+  /** Saves the whole profile. Rejects with the vault's message when a field is invalid. */
+  setProfile(p: Profile): Promise<void>;
   settings(): Promise<Settings>;
   updateSetting<K extends keyof Settings>(key: K, value: Settings[K]): Promise<void>;
   agents(): Promise<AgentsView>;
   removeAlwaysAllowed(id: string): Promise<void>;
-  copySetupCommand(): Promise<string>;
+  copySetupCommand(agent: SetupAgent): Promise<string>;
 }

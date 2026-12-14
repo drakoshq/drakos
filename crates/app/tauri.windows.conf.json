@@ -1,0 +1,10 @@
+{
+  "build": {
+    "beforeBundleCommand": { "script": "cargo build --release -p drakos-cli", "cwd": "../.." }
+  },
+  "bundle": {
+    "windows": {
+      "nsis": { "installerHooks": "windows/installer-hooks.nsh" }
+    }
+  }
+}

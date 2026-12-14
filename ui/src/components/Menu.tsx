@@ -17,12 +17,13 @@ interface MenuProps {
 /** Plain actions and single-choice options alike. */
 const ITEMS = "[role=menuitem], [role=menuitemradio]";
 
-/** A dropdown placed under its (position: relative) parent. ↑/↓ move, Enter picks, Esc closes. */
+/** A dropdown placed under its (position: relative) parent. ↑/↓ move, Enter
+ *  picks, Esc closes, Tab and Shift+Tab close it and move on from its opener. */
 export function Menu({ items, onClose, label, style }: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
-  useLayer(onClose, true);
+  const keepFocus = useLayer(onClose, true);
 
   useEffect(() => {
     const first = ref.current?.querySelector<HTMLElement>(ITEMS);
@@ -39,6 +40,13 @@ export function Menu({ items, onClose, label, style }: MenuProps) {
   }, []);
 
   function onKey(e: React.KeyboardEvent) {
+    if (e.key === "Tab") {
+      // The items are out of the tab order, so the browser moves focus to the
+      // control after (or before) the menu. Close once it has, and leave it there.
+      keepFocus();
+      window.setTimeout(() => close.current(), 0);
+      return;
+    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const all = [...(ref.current?.querySelectorAll<HTMLElement>(ITEMS) ?? [])];
@@ -65,6 +73,7 @@ export function Menu({ items, onClose, label, style }: MenuProps) {
             type="button"
             role={choice ? "menuitemradio" : "menuitem"}
             aria-checked={choice ? item.checked : undefined}
+            tabIndex={-1}
             className="mi"
             onClick={() => {
               item.onSelect();

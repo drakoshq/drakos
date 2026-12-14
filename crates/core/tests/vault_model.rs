@@ -353,6 +353,21 @@ fn sibling_names_unique_case_insensitive() {
 }
 
 #[test]
+fn a_new_vault_needs_its_kit_confirmed_until_it_is() {
+    let (t, v, sk) = new_vault();
+    assert!(v.kit_unconfirmed());
+    drop(v);
+    // Survives a restart: it's in the sealed vault, not in memory.
+    let mut v = reopen(&t, &sk);
+    assert!(v.kit_unconfirmed());
+    v.confirm_kit().unwrap();
+    assert!(!v.kit_unconfirmed());
+    v.confirm_kit().unwrap();
+    drop(v);
+    assert!(!reopen(&t, &sk).kit_unconfirmed());
+}
+
+#[test]
 fn rename_vault_persists_after_reopen() {
     let (t, mut v, sk) = new_vault();
     v.rename("Work").unwrap();
@@ -845,4 +860,239 @@ fn history_rows_point_at_versions() {
         json["history"][1]["versions"],
         serde_json::json!([{"env": "Production", "index": 0, "current": false}])
     );
+}
+
+// ---- Profile ----
+
+use drakos_core::vault::{Change, Profile};
+
+const PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0,
+    1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89,
+];
+
+fn profile(name: &str, user: &str, picture: Option<Vec<u8>>) -> Profile {
+    Profile {
+        full_name: name.into(),
+        username: user.into(),
+        picture,
+    }
+}
+
+fn raw_put(t: &T, sk: &drakos_core::crypto::SecretKey, id: u8, json: &str) {
+    let mut store = Store::open(&t.path).unwrap();
+    let u = store.unlock(PW, sk).unwrap();
+    store.read_all(&u).unwrap();
+    store
+        .write(
+            &u,
+            &[Change::Put {
+                id: [id; 16],
+                plaintext: Zeroizing::new(json.as_bytes().to_vec()),
+            }],
+        )
+        .unwrap();
+}
+
+#[test]
+fn profile_starts_empty() {
+    let (_t, v, _sk) = new_vault();
+    assert!(v.profile().is_none());
+}
+
+#[test]
+fn profile_round_trips_through_lock() {
+    let (t, mut v, sk) = new_vault();
+    let p = profile("Alex Morgan", "alex", Some(PNG_1X1.to_vec()));
+    v.set_profile(p.clone()).unwrap();
+    assert_eq!(v.profile(), Some(&p));
+    drop(v);
+    assert_eq!(reopen(&t, &sk).profile(), Some(&p));
+}
+
+#[test]
+fn profile_name_rules() {
+    let (_t, mut v, _sk) = new_vault();
+    for bad in ["", "   ", &"a".repeat(65), "a\u{0007}b"] {
+        assert_eq!(
+            v.set_profile(profile(bad, "alex", None)),
+            Err(ModelError::BadFullName),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(ModelError::BadFullName.to_string(), "Use 1–64 characters");
+    v.set_profile(profile(&"é".repeat(64), "alex", None))
+        .unwrap();
+    v.set_profile(profile("  Alex  ", "alex", None)).unwrap();
+    assert_eq!(v.profile().unwrap().full_name, "Alex");
+}
+
+#[test]
+fn profile_username_rules() {
+    let (_t, mut v, _sk) = new_vault();
+    for bad in ["a", &"a".repeat(33), "alex_m", "al ex", "@alex", "álex"] {
+        assert_eq!(
+            v.set_profile(profile("Alex", bad, None)),
+            Err(ModelError::BadUsername),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        ModelError::BadUsername.to_string(),
+        "Use 2–32 characters: a–z, 0–9, dots and dashes"
+    );
+    v.set_profile(profile("Alex", &"a".repeat(32), None))
+        .unwrap();
+    v.set_profile(profile("Alex", "Alex.M-2", None)).unwrap();
+    assert_eq!(v.profile().unwrap().username, "alex.m-2");
+}
+
+#[test]
+fn profile_picture_rules() {
+    let (_t, mut v, _sk) = new_vault();
+    let mut webp = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
+    webp.extend([0; 8]);
+    for ok in [PNG_1X1.to_vec(), vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0], webp] {
+        v.set_profile(profile("Alex", "alex", Some(ok))).unwrap();
+    }
+    let mut max = PNG_1X1.to_vec();
+    max.resize(drakos_core::vault::MAX_PICTURE_BYTES, 0);
+    v.set_profile(profile("Alex", "alex", Some(max.clone())))
+        .unwrap();
+    max.push(0);
+    for bad in [
+        b"GIF89a\0\0".to_vec(),
+        b"<svg xmlns=''/>".to_vec(),
+        max,
+        Vec::new(),
+    ] {
+        assert_eq!(
+            v.set_profile(profile("Alex", "alex", Some(bad))),
+            Err(ModelError::BadPicture)
+        );
+    }
+    assert_eq!(
+        ModelError::BadPicture.to_string(),
+        "Use a PNG, JPEG or WebP under 64 KB"
+    );
+    v.set_profile(profile("Alex", "alex", None)).unwrap();
+    assert_eq!(v.profile().unwrap().picture, None);
+}
+
+#[test]
+fn duplicate_profiles_still_unlock() {
+    let (t, v, sk) = new_vault();
+    drop(v);
+    raw_put(
+        &t,
+        &sk,
+        1,
+        r#"{"kind":"profile","full_name":"First","username":"first"}"#,
+    );
+    raw_put(
+        &t,
+        &sk,
+        2,
+        r#"{"kind":"profile","full_name":"Second","username":"second"}"#,
+    );
+    let mut v = reopen(&t, &sk);
+    let name = v.profile().unwrap().full_name.clone();
+    assert!(name == "First" || name == "Second");
+    v.set_profile(profile("Alex", "alex", None)).unwrap();
+    drop(v);
+    let v = reopen(&t, &sk);
+    assert_eq!(v.profile().unwrap().full_name, "Alex");
+    let store = Store::open(&t.path).unwrap();
+    let u = store.unlock(PW, &sk).unwrap();
+    let profiles = store
+        .read_all(&u)
+        .unwrap()
+        .iter()
+        .filter(|r| r.2.starts_with(br#"{"kind":"profile""#))
+        .count();
+    assert_eq!(profiles, 1);
+}
+
+#[test]
+fn profile_survives_other_saves() {
+    let (t, mut v, sk) = new_vault();
+    v.set_profile(profile("Alex", "alex", None)).unwrap();
+    v.rename("Personal").unwrap();
+    v.update_settings(v.settings().clone()).unwrap();
+    drop(v);
+    let v = reopen(&t, &sk);
+    assert_eq!(v.profile().unwrap().username, "alex");
+}
+
+#[test]
+fn unreadable_profile_never_locks_the_vault() {
+    let (t, v, sk) = new_vault();
+    drop(v);
+    raw_put(
+        &t,
+        &sk,
+        3,
+        r#"{"kind":"profile","full_name":"A","username":"ab","picture":"not base64!"}"#,
+    );
+    raw_put(&t, &sk, 4, r#"{"kind":"profile","full_name":"B"}"#);
+    let mut v = reopen(&t, &sk);
+    assert!(v.profile().is_none());
+    v.set_profile(profile("Alex", "alex", None)).unwrap();
+    drop(v);
+    let v = reopen(&t, &sk);
+    assert_eq!(v.profile().unwrap().username, "alex");
+    let store = Store::open(&t.path).unwrap();
+    let u = store.unlock(PW, &sk).unwrap();
+    let profiles = store
+        .read_all(&u)
+        .unwrap()
+        .iter()
+        .filter(|r| r.2.starts_with(br#"{"kind":"profile""#))
+        .count();
+    assert_eq!(profiles, 1);
+}
+
+/// Records from a newer Drakos (or a probe) may name an actor or a kind of
+/// change this build doesn't know. The vault still opens, and saves on.
+#[test]
+fn unknown_actor_and_kind_never_lock_the_vault() {
+    let (t, v, sk) = new_vault();
+    drop(v);
+    let hex = |b: u8| format!("{b:02x}").repeat(16);
+    raw_put(
+        &t,
+        &sk,
+        5,
+        &format!(
+            r#"{{"kind":"project","id":"{}","name":"acme","parent":null,"envs":["Development","Staging","Production"],"created_at":"2026-12-01T00:00:00Z"}}"#,
+            hex(5)
+        ),
+    );
+    raw_put(
+        &t,
+        &sk,
+        6,
+        &format!(
+            r#"{{"kind":"secret","id":"{}","project":"{}","name":"K","notes":"","values":{{"Development":[{{"value":"v1","at":"2026-12-01T00:00:00Z","by":"Cursor","kind":"exploded"}}]}}}}"#,
+            hex(6),
+            hex(5)
+        ),
+    );
+    // Agent records this build can't read are set aside, like profiles.
+    raw_put(&t, &sk, 7, r#"{"kind":"task","id":"nope"}"#);
+    raw_put(&t, &sk, 8, r#"{"kind":"rule","site":7}"#);
+    raw_put(&t, &sk, 9, r#"{"kind":"agent"}"#);
+    let mut v = reopen(&t, &sk);
+    let d = v.detail(&p("acme"), "K").unwrap();
+    assert_eq!(d.history[0].by, Actor::Agent);
+    assert_eq!(
+        serde_json::to_value(&d.history[0]).unwrap()["kind"],
+        "edited"
+    );
+    assert!(v.rules_view().is_empty() && v.agents_view().is_empty());
+    v.set_value(&p("acme"), "K", Env::Development, z("v2"), Actor::You)
+        .unwrap();
+    drop(v);
+    let v = reopen(&t, &sk);
+    assert_eq!(v.detail(&p("acme"), "K").unwrap().history.len(), 2);
 }

@@ -6,6 +6,8 @@ interface Layer {
   id: number;
   onEscape: () => void;
   opener: Element | null;
+  /** False once the user moved focus out themselves (Tab out of a menu). */
+  restore: boolean;
 }
 
 interface LayerStack {
@@ -49,7 +51,7 @@ export function LayerProvider({ children }: { children: ReactNode }) {
       if (i < 0) return;
       const [layer] = stack.current.splice(i, 1);
       const opener = layer?.opener;
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      if (layer?.restore && opener instanceof HTMLElement && opener.isConnected) opener.focus();
     },
     opener: () => {
       const active = document.activeElement;
@@ -61,15 +63,21 @@ export function LayerProvider({ children }: { children: ReactNode }) {
 
 let nextId = 1;
 
-/** Register a layer while `active`. `onEscape` should close it. */
-export function useLayer(onEscape: () => void, active: boolean) {
+/** Register a layer while `active`. `onEscape` should close it. The result
+ *  tells the layer not to move focus back to its opener when it closes. */
+export function useLayer(onEscape: () => void, active: boolean): () => void {
   const stack = useContext(LayerContext);
   const handler = useRef(onEscape);
   handler.current = onEscape;
+  const layer = useRef<Layer | null>(null);
   useEffect(() => {
     if (!active || !stack) return;
     const id = nextId++;
-    stack.push({ id, onEscape: () => handler.current(), opener: stack.opener() });
+    layer.current = { id, onEscape: () => handler.current(), opener: stack.opener(), restore: true };
+    stack.push(layer.current);
     return () => stack.remove(id);
   }, [active, stack]);
+  return useRef(() => {
+    if (layer.current) layer.current.restore = false;
+  }).current;
 }

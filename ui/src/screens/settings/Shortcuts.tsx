@@ -41,7 +41,7 @@ export function Shortcuts() {
     };
   }, [recording]);
 
-  const save = (shortcuts: typeof prefs.shortcuts) => update({ shortcuts }).catch(() => toast("Couldn't save"));
+  const save = (shortcuts: typeof prefs.shortcuts) => update({ shortcuts }).catch(() => toast.error("Couldn't save"));
 
   const stop = (id: ShortcutId) => {
     setRecording(null);

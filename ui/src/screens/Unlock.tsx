@@ -1,15 +1,32 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useApp, useData } from "../app/AppContext";
-import { useBackend } from "../backend/context";
+import { useAppInfo, useBackend } from "../backend/context";
 import { Button } from "../components/Button";
 import { Field } from "../components/Field";
 import { Mark } from "../components/Mark";
+import { WindowControls } from "../shell/WindowControls";
+import { barDrag } from "../shell/barDrag";
+import { labels } from "../lib/platform";
 import { formatAge } from "../lib/time";
+
+/** The top strip of screens without the top bar: the window buttons, and the window drags from it. */
+export function GateBar() {
+  const backend = useBackend();
+  const mac = labels(useAppInfo().platform).trafficLights;
+  return (
+    <div className="gatebar" {...(mac ? { "data-tauri-drag-region": "deep" } : barDrag(backend.window))}>
+      <WindowControls />
+    </div>
+  );
+}
 
 export function Center({ width, children }: { width: number; children: ReactNode }) {
   return (
-    <div className="app" style={{ alignItems: "center", justifyContent: "center" }}>
-      <div style={{ width }}>{children}</div>
+    <div className="app">
+      <GateBar />
+      <div className="gate">
+        <div style={{ width }}>{children}</div>
+      </div>
     </div>
   );
 }
@@ -42,7 +59,9 @@ export function Unlock() {
     } finally {
       setBusy(false);
     }
-    if (result.ok) return unlocked();
+    if (result.ok) {
+      return unlocked().catch((err) => setError(err instanceof Error ? err.message : "Couldn't open the vault. Try again"));
+    }
     if (result.error === "bad-secret-key") {
       setNeedsKey(true);
       setKeyError("Wrong Secret Key");

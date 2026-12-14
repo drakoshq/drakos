@@ -1,19 +1,22 @@
-//! Answers the app's local clients (CLI, MCP, extension). They only ever learn
-//! whether the vault is locked; the vault key never leaves this process.
+//! Answers the app's local clients (CLI, MCP, extension). Status says whether
+//! the vault is locked; agent requests go to the agent desk. No value and no
+//! key ever leaves this process.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use drakos_core::ipc::{ClientKind, ErrorCode, Request, Response};
-use drakos_platform::ipc::Handler;
+use drakos_core::ipc::{ErrorCode, Request, Response};
+use drakos_platform::ipc::{Handler, Peer};
 
+use crate::agents::{AgentDesk, Clock};
 use crate::vault::VaultSession;
 
 pub struct AppIpc {
     pub session: Arc<Mutex<VaultSession>>,
+    pub desk: Arc<AgentDesk>,
 }
 
 impl Handler for AppIpc {
-    fn handle(&self, _client: ClientKind, req: Request) -> Response {
+    fn handle(&self, peer: &Peer, req: Request) -> Response {
         match req {
             // A status probe isn't activity: polling it mustn't keep the vault open.
             Request::Status {} => Response::Status {
@@ -27,6 +30,7 @@ impl Handler for AppIpc {
             Request::Hello { .. } => Response::Error {
                 code: ErrorCode::BadRequest,
             },
+            req => self.desk.handle(&self.session, peer, req, Clock::now()),
         }
     }
 }
@@ -35,9 +39,19 @@ impl Handler for AppIpc {
 mod tests {
     use super::*;
     use drakos_core::crypto::KdfParams;
+    use drakos_core::ipc::ClientKind;
     use drakos_core::ipc::VaultState;
     use drakos_platform::keychain::MemoryKeyStore;
     use std::time::Instant;
+
+    fn cli() -> Peer {
+        Peer {
+            kind: ClientKind::Cli,
+            pid: None,
+            exe: None,
+            program: None,
+        }
+    }
 
     fn ipc() -> (tempfile::TempDir, AppIpc) {
         let dir = tempfile::tempdir().unwrap();
@@ -50,12 +64,13 @@ mod tests {
             dir,
             AppIpc {
                 session: Arc::new(Mutex::new(session)),
+                desk: Arc::new(AgentDesk::new(|| {})),
             },
         )
     }
 
     fn status(ipc: &AppIpc) -> VaultState {
-        match ipc.handle(ClientKind::Cli, Request::Status {}) {
+        match ipc.handle(&cli(), Request::Status {}) {
             Response::Status { vault, app_version } => {
                 assert_eq!(app_version, drakos_core::VERSION);
                 vault
@@ -87,7 +102,7 @@ mod tests {
             protocol: 1,
         };
         assert_eq!(
-            ipc.handle(ClientKind::Cli, hello),
+            ipc.handle(&cli(), hello),
             Response::Error {
                 code: ErrorCode::BadRequest
             }

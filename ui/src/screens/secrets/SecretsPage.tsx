@@ -58,14 +58,18 @@ export function SecretsPage({ project }: { project: string[] }) {
   }, [pendingSecret, key, clearPendingSecret]);
 
   useEffect(() => {
-    if (pendingAdd && pendingAdd.join("/") === key) {
-      setAdding({ mode: "one", env });
-      clearPendingAdd();
-    }
-  }, [pendingAdd, key, env, clearPendingAdd]);
+    if (!pendingAdd || pendingAdd.join("/") !== key || !fresh) return;
+    // A remembered project may be gone (deleted, or the vault is empty):
+    // there's nothing to add to.
+    if (exists) setAdding({ mode: "one", env });
+    clearPendingAdd();
+  }, [pendingAdd, key, env, clearPendingAdd, fresh, exists]);
 
   const title = project[project.length - 1] ?? "";
   const empty = view && view.own.length === 0 && view.inherited.secrets.length === 0;
+  // An inherited secret lives in the parent: its panel says so and sends
+  // Delete and Restore there.
+  const inheritedSel = !!view && !!selected && !view.own.some((s) => s.name === selected) && view.inherited.secrets.some((s) => s.name === selected);
   const open = (mode: AddMode, e: EnvName = env, name?: string) => setAdding({ mode, env: e, name });
 
   if (fresh && all && all.length === 0) {
@@ -85,7 +89,11 @@ export function SecretsPage({ project }: { project: string[] }) {
       panel={
         selected && (
           <SecretPanel
+            // One panel per secret: a delete confirmation (or anything else
+            // in progress) never carries over to the next selection.
+            key={`${key}:${selected}`}
             project={project}
+            owner={inheritedSel ? project.slice(0, -1) : undefined}
             name={selected}
             env={env}
             onClose={() => setSelected(null)}
@@ -102,7 +110,6 @@ export function SecretsPage({ project }: { project: string[] }) {
             <div className="phead">
               <div className="grow" style={{ minWidth: 0 }}>
                 <h1 className="h24">{title}</h1>
-                <div className="l13 dim">{project.join(" / ")}</div>
               </div>
               <Seg<EnvName>
                 label="Environment"
@@ -220,7 +227,7 @@ function ProjectsSide({ active }: { active: string }) {
           count={n.count}
           icon={top ? "folder" : undefined}
           sub={!top}
-          chev={top ? (n.children.length ? { open: isOpen, onToggle: () => setOpen({ ...open, [id]: !isOpen }) } : null) : undefined}
+          chev={top && n.children.length ? { open: isOpen, onToggle: () => setOpen({ ...open, [id]: !isOpen }) } : undefined}
           actions={<ProjectActions path={path} top={top} onPick={pick} />}
         />,
       );
@@ -263,7 +270,7 @@ function ProjectsSide({ active }: { active: string }) {
             try {
               await backend.deleteProject(path);
             } catch (e) {
-              toast(e instanceof Error ? e.message : "Couldn't delete");
+              toast.error(e instanceof Error ? e.message : "Couldn't delete");
               return;
             }
             invalidate();
@@ -312,7 +319,7 @@ function SecretsTable({ view, env, project, selected, onOpen }: { view: SecretsV
               </td>
             </tr>
             {view.inherited.secrets.map((s) => (
-              <Row key={`i-${s.name}`} s={s} env={env} project={project.slice(0, -1)} showValue={showValue} selected={false} inherited onOpen={onOpen} />
+              <Row key={`i-${s.name}`} s={s} env={env} project={project.slice(0, -1)} showValue={showValue} selected={s.name === selected} inherited onOpen={onOpen} />
             ))}
           </>
         )}
@@ -326,8 +333,12 @@ function Row({ s, env, project, showValue, selected, inherited, onOpen }: { s: S
   const toast = useToast();
   const [more, setMore] = useState(false);
   const copy = async () => {
-    const { clearsInSeconds } = await backend.copySecret(project, s.name, env);
-    toast(`Copied ${s.name}`, `· clears in ${clearsInSeconds}s`);
+    try {
+      const { clearsInSeconds } = await backend.copySecret(project, s.name, env);
+      toast(`Copied ${s.name}`, `· clears in ${clearsInSeconds}s`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : `Couldn't copy ${s.name}`);
+    }
   };
   return (
     <tr
@@ -390,7 +401,6 @@ function EmptyProject({ title, onAdd }: { title: string; onAdd(mode: AddMode): v
       <div className="phead">
         <div className="grow">
           <h1 className="h24">{title}</h1>
-          <div className="l13 dim">No secrets</div>
         </div>
       </div>
       <div className="empty">
