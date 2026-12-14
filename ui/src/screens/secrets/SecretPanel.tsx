@@ -17,10 +17,27 @@ const DAY_MS = 86_400_000;
 const VERB: Record<HistoryEntry["kind"], string> = { rotated: "Rotated", edited: "Edited", captured: "Captured", added: "Added" };
 const byName = (a: Actor) => (a === "You" ? "you" : a === "Extension" ? "extension" : a);
 
-export function SecretPanel({ project, name, env, onClose, onSet }: { project: string[]; name: string; env: EnvName; onClose(): void; onSet(env: EnvName): void }) {
+/** `owner`: the project an inherited secret lives in. Its panel can't delete or
+ *  restore here; it opens the owner, or overrides the secret in this project. */
+export function SecretPanel({
+  project,
+  owner,
+  name,
+  env,
+  onClose,
+  onSet,
+}: {
+  project: string[];
+  owner?: string[];
+  name: string;
+  env: EnvName;
+  onClose(): void;
+  onSet(env: EnvName): void;
+}) {
   const backend = useBackend();
   const toast = useToast();
-  const { invalidate } = useApp();
+  const { invalidate, openSecret } = useApp();
+  const here = project[project.length - 1] ?? "";
   const [more, setMore] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const detail = useData(() => backend.secretDetail(project, name), [project.join("/"), name]);
@@ -83,17 +100,24 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
                 label={`${name} actions`}
                 style={{ width: 180, top: 28, right: 0 }}
                 onClose={() => setMore(false)}
-                items={[
-                  { label: "Set value", icon: "pen", onSelect: () => onSet(env) },
-                  { label: "Delete secret", icon: "trash", onSelect: () => setDeleting(true) },
-                ]}
+                items={
+                  owner
+                    ? [
+                        { label: `Open in ${owner[owner.length - 1]}`, icon: "openext", onSelect: () => openSecret(owner, name) },
+                        { label: `Override in ${here}`, icon: "pen", onSelect: () => onSet(env) },
+                      ]
+                    : [
+                        { label: "Set value", icon: "pen", onSelect: () => onSet(env) },
+                        { label: "Delete secret", icon: "trash", onSelect: () => setDeleting(true) },
+                      ]
+                }
               />
             )}
           </span>
           <IconButton small icon="x" label="Close" onClick={onClose} />
         </div>
         <div className="l13 dim" style={{ marginTop: 2 }}>
-          {project.join(" / ")}
+          {owner ? `Inherited from ${owner.join(" / ")}` : project.join(" / ")}
           {detail?.lastUsedAt && ` · last used ${formatAge(detail.lastUsedAt, now, "short")} ago`}
         </div>
       </div>
@@ -119,9 +143,15 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
                 ) : (
                   <>
                     <span className="bad l13">Not set</span>
-                    <Button small trailing="down" onClick={() => onSet(env)}>
-                      Set
-                    </Button>
+                    {/* Setting one environment here would override every environment
+                        of the inherited secret: that's the menu's Override, stated. */}
+                    {owner ? (
+                      <span />
+                    ) : (
+                      <Button small trailing="down" onClick={() => onSet(env)}>
+                        Set
+                      </Button>
+                    )}
                   </>
                 )}
               </div>
@@ -142,7 +172,7 @@ export function SecretPanel({ project, name, env, onClose, onSet }: { project: s
                     </div>
                   </div>
                   <span className="l13 dim">{when(h.at)}</span>
-                  {old.length > 0 && (
+                  {old.length > 0 && !owner && (
                     <span className="hact">
                       <Button
                         small

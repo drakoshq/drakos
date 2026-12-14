@@ -183,6 +183,47 @@ fn staging_path(dest: &Path) -> PathBuf {
     dest.with_file_name(name)
 }
 
+/// Unix: readable and writable by the owner only (`0600`, or `0700` for a
+/// folder). Elsewhere a no-op: on Windows the per-user profile folder's ACL
+/// already keeps other accounts out.
+pub fn owner_only(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if path.is_dir() { 0o700 } else { 0o600 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Create an empty owner-only file for SQLite to open. SQLite gives its
+/// `-journal`, `-wal` and `-shm` files the main file's permissions.
+fn create_private(path: &Path) -> Result<(), VaultError> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path).map(drop).map_err(|_| VaultError::Io)
+}
+
+/// An existing vault made before files were owner-only: tighten it and any
+/// sidecar files SQLite left. Best effort.
+fn tighten(path: &Path) {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut p = path.as_os_str().to_os_string();
+        p.push(suffix);
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            let _ = owner_only(&p);
+        }
+    }
+}
+
 fn remove_staged(tmp: &Path) {
     for suffix in ["", "-journal", "-wal", "-shm"] {
         let mut p = tmp.as_os_str().to_os_string();
@@ -369,6 +410,7 @@ impl Store {
         // Only an earlier failed creation leaves this file; it was never a vault.
         let tmp = staging_path(path);
         remove_staged(&tmp);
+        create_private(&tmp)?;
         let staged = Staged {
             tmp: tmp.clone(),
             dest: path.to_path_buf(),
@@ -497,6 +539,7 @@ impl Store {
         if has_header != 2 {
             return Err(VaultError::NotAVault);
         }
+        tighten(path);
         type Raw = (
             i64,
             Vec<u8>,
@@ -843,6 +886,11 @@ impl Store {
     #[doc(hidden)]
     pub fn backup_within(&self, dest: &Path, limit: Duration) -> Result<(), VaultError> {
         use rusqlite::backup::{Backup, StepResult};
+        if dest.exists() {
+            owner_only(dest).map_err(|_| VaultError::Io)?;
+        } else {
+            create_private(dest)?;
+        }
         let mut out = Connection::open(dest).map_err(sql_err)?;
         // This loop does the waiting, against `limit`; no per-step busy wait.
         out.busy_timeout(Duration::ZERO).map_err(sql_err)?;

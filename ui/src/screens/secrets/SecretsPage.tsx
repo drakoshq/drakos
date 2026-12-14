@@ -66,6 +66,9 @@ export function SecretsPage({ project }: { project: string[] }) {
 
   const title = project[project.length - 1] ?? "";
   const empty = view && view.own.length === 0 && view.inherited.secrets.length === 0;
+  // An inherited secret lives in the parent: its panel says so and sends
+  // Delete and Restore there.
+  const inheritedSel = !!view && !!selected && !view.own.some((s) => s.name === selected) && view.inherited.secrets.some((s) => s.name === selected);
   const open = (mode: AddMode, e: EnvName = env, name?: string) => setAdding({ mode, env: e, name });
 
   if (fresh && all && all.length === 0) {
@@ -86,6 +89,7 @@ export function SecretsPage({ project }: { project: string[] }) {
         selected && (
           <SecretPanel
             project={project}
+            owner={inheritedSel ? project.slice(0, -1) : undefined}
             name={selected}
             env={env}
             onClose={() => setSelected(null)}
@@ -311,7 +315,7 @@ function SecretsTable({ view, env, project, selected, onOpen }: { view: SecretsV
               </td>
             </tr>
             {view.inherited.secrets.map((s) => (
-              <Row key={`i-${s.name}`} s={s} env={env} project={project.slice(0, -1)} showValue={showValue} selected={false} inherited onOpen={onOpen} />
+              <Row key={`i-${s.name}`} s={s} env={env} project={project.slice(0, -1)} showValue={showValue} selected={s.name === selected} inherited onOpen={onOpen} />
             ))}
           </>
         )}

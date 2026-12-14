@@ -44,7 +44,7 @@ jobs:
       - run: cargo test --workspace
       - name: Clipboard tests (real clipboard, Windows only)
         if: runner.os == 'Windows'
-        run: cargo test -p drakos-platform -- --ignored clipboard::
+        run: cargo test -p drakos-platform -- --ignored 'clipboard::'
       - name: Vault timing (release build)
         run: cargo test -p drakos-core --release --test vault_model ten_thousand
 

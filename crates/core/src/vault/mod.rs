@@ -13,4 +13,4 @@ pub use model::{
     Profile, ProjectNode, STRONG_SCORE, Scorer, SearchLogin, SearchSecret, SecretDetail, SecretRow,
     SecretsView, Settings, TotpChange, Vault, VersionRef,
 };
-pub use store::{Change, Header, InboxRow, Row, RowId, Store, Unlocked, VaultError};
+pub use store::{Change, Header, InboxRow, Row, RowId, Store, Unlocked, VaultError, owner_only};

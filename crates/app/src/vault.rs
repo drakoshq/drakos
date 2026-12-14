@@ -12,7 +12,7 @@ use drakos_core::ipc::VaultState;
 use drakos_core::vault::tasks::{AgentView, RuleView, TaskDetail, TaskList};
 use drakos_core::vault::{
     Actor, Env, EnvPreview, Header, ModelError, Profile, ProjectNode, SecretDetail, SecretsView,
-    Settings, Store, Vault, VaultError,
+    Settings, Store, Vault, VaultError, owner_only,
 };
 use drakos_platform::clipboard::Clipboard;
 use drakos_platform::keychain::KeyStore;
@@ -132,15 +132,22 @@ pub struct VaultSession {
     /// when the keychain isn't available. Dropped on lock once the Kit is saved.
     fresh_key: Option<Zeroizing<String>>,
     /// Created, and the user hasn't confirmed saving the Emergency Kit. Until
-    /// then the new key may be the only copy: no auto-lock, and a manual lock
-    /// keeps it for this run.
+    /// then the new key may be the only copy: locking (by hand, idle or sleep)
+    /// keeps it for this run, and quitting asks first. The vault keeps its own
+    /// marker, so the Kit comes back after a restart too.
     kit_pending: bool,
+    /// The Kit was confirmed while the vault was locked: record it in the
+    /// vault at the next unlock.
+    kit_confirm_due: bool,
     /// The Kit was written to a file or the key copied out: a copy exists
     /// outside this process. Confirming the Kit needs this.
     key_saved_elsewhere: bool,
     /// The OS keychain took the new key, so a restart on this device can unlock.
     key_in_keychain: bool,
     last_active: Instant,
+    /// Time the machine spent asleep since `last_active`, which a monotonic
+    /// clock that stops during suspend (Linux, macOS) doesn't see.
+    asleep: Duration,
     locked_at: String,
     name_hint: Option<String>,
     sleep: SleepDetector,
@@ -165,9 +172,11 @@ impl VaultSession {
             vault: None,
             fresh_key: None,
             kit_pending: false,
+            kit_confirm_due: false,
             key_saved_elsewhere: false,
             key_in_keychain: false,
             last_active: Instant::now(),
+            asleep: Duration::ZERO,
             locked_at: drakos_core::vault::model::now_iso(),
             name_hint,
             sleep: SleepDetector::new(),
@@ -177,8 +186,9 @@ impl VaultSession {
     }
 
     /// Best effort: a missing label only means the lock screen says "Drakos".
+    /// Owner-only, like the vault: the name is private too.
     fn write_label(&self, name: &str) {
-        let _ = std::fs::write(self.path.with_file_name(LABEL), name);
+        let _ = write_private(&self.path.with_file_name(LABEL), name.as_bytes());
     }
 
     pub fn rename(&mut self, name: &str) -> Result<(), SessionError> {
@@ -240,6 +250,7 @@ impl VaultSession {
         }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|_| VaultError::Io)?;
+            owner_only(dir).map_err(|_| VaultError::Io)?;
         }
         let kdf = match self.kdf {
             Some(k) => k,
@@ -253,7 +264,7 @@ impl VaultSession {
         self.vault = Some(vault);
         self.fresh_key = Some(shown.clone());
         self.kit_pending = true;
-        self.last_active = now;
+        self.active(now);
         self.opened();
         Ok(shown)
     }
@@ -282,14 +293,31 @@ impl VaultSession {
                 .or_else(|| self.pending_key())
                 .ok_or(SessionError::NoSecretKey)?,
         };
-        let vault = Vault::unlock(store, password, &sk)?;
+        let mut vault = Vault::unlock(store, password, &sk)?;
+        // Folders made before they were owner-only. Best effort.
+        if let Some(dir) = self.path.parent() {
+            let _ = owner_only(dir);
+        }
         if typed.is_some() {
             self.keys.set(&hex(&vault_id), &sk.display());
+        }
+        if vault.kit_unconfirmed() {
+            if self.kit_confirm_due {
+                // Best effort: if it can't be written, the Kit is asked for again.
+                self.kit_confirm_due = vault.confirm_kit().is_err();
+            } else if !self.kit_pending {
+                // Not confirmed in an earlier run: show the Kit again.
+                self.kit_pending = true;
+                self.fresh_key = Some(Zeroizing::new(sk.display()));
+                // Typing the key proves the user has a copy of it.
+                self.key_saved_elsewhere = typed.is_some();
+                self.key_in_keychain = self.stored_key(&vault_id).is_some();
+            }
         }
         self.name_hint = Some(vault.name().to_string());
         self.write_label(vault.name());
         self.vault = Some(vault);
-        self.last_active = now;
+        self.active(now);
         self.opened();
         Ok(())
     }
@@ -365,14 +393,29 @@ impl VaultSession {
         if self.kit_pending && !self.key_saved_elsewhere {
             return Err(SessionError::KitNotSaved);
         }
-        self.kit_pending = false;
+        self.confirm_kit()?;
         Ok(())
     }
 
     /// The Kit PDF was written to a file (from setup or Settings): it's saved.
     pub fn kit_written(&mut self) {
         self.key_saved_elsewhere = true;
+        // Best effort: if the vault can't record it, the Kit is asked for
+        // again at the next unlock, which is the safe side.
+        let _ = self.confirm_kit();
+    }
+
+    /// Marks the Kit saved, in the vault too (now, or at the next unlock).
+    fn confirm_kit(&mut self) -> Result<(), SessionError> {
         self.kit_pending = false;
+        match self.vault.as_mut() {
+            Some(v) => {
+                self.kit_confirm_due = false;
+                v.confirm_kit()?;
+            }
+            None => self.kit_confirm_due = true,
+        }
+        Ok(())
     }
 
     /// The Secret Key was copied to the clipboard.
@@ -402,24 +445,32 @@ impl VaultSession {
             .vault
             .as_ref()
             .is_some_and(|v| v.settings().lock_on_sleep);
-        wants && !self.kit_pending && self.lock()
+        wants && self.lock()
     }
 
     pub fn touch(&mut self, now: Instant) {
         if self.vault.is_some() {
-            self.last_active = now;
+            self.active(now);
         }
     }
 
-    /// Called every few seconds. Locks after the idle time, or when the machine
-    /// slept. `true` if it locked now.
+    fn active(&mut self, now: Instant) {
+        self.last_active = now;
+        self.asleep = Duration::ZERO;
+    }
+
+    /// Called every few seconds. Locks after the idle time (time asleep
+    /// included), or when the machine slept. `true` if it locked now.
     pub fn tick(&mut self, mono: Instant, wall: SystemTime) -> bool {
         let slept = self.sleep.tick(wall, mono);
+        self.asleep = self.asleep.saturating_add(self.sleep.ahead());
         let Some(v) = &self.vault else { return false };
         let s = v.settings();
-        let idle = mono.saturating_duration_since(self.last_active)
+        let idle = mono
+            .saturating_duration_since(self.last_active)
+            .saturating_add(self.asleep)
             >= Duration::from_secs(u64::from(s.auto_lock_minutes) * 60);
-        if (idle || (slept && s.lock_on_sleep)) && !self.kit_pending {
+        if idle || (slept && s.lock_on_sleep) {
             return self.lock();
         }
         false
@@ -1378,12 +1429,10 @@ mod tests {
     }
 
     #[test]
-    fn suspending_locks_unless_off_or_the_kit_is_pending() {
+    fn suspending_locks_unless_off() {
         let mut t = session();
         let m = Instant::now();
         t.s.create(PW, m).unwrap();
-        // The new key may be the only copy: suspend doesn't lock it away.
-        assert!(!t.s.suspending());
         t.s.key_copied();
         t.s.kit_saved().unwrap();
         assert!(t.s.suspending());
@@ -1452,17 +1501,13 @@ mod tests {
         let mut s = VaultSession::new(dir.path(), Arc::new(NoKeychain), Some(KdfParams::FLOOR));
         let (m, w) = (Instant::now(), SystemTime::now());
         let sk = s.create(PW, m).unwrap();
-        // Reading the Kit isn't activity, but it mustn't auto-lock away the only copy.
-        let mut at = Duration::ZERO;
-        while at < 20 * MIN {
-            at += Duration::from_secs(20);
-            assert!(
-                !s.tick(m + at, w + at),
-                "auto-locked on the Kit screen at {at:?}"
-            );
-        }
-        // Locked by hand (tray) before saving: the key is still known this run.
-        assert!(s.lock());
+        // Idle on the Kit screen: it auto-locks like any vault, and the key is
+        // still known this run, so the password alone opens it again.
+        let at = 5 * MIN;
+        assert_eq!(
+            tick_until_from(&mut s, m, w, Duration::ZERO, 20 * MIN),
+            Some(at)
+        );
         assert!(!s.needs_secret_key());
         s.unlock(PW, None, m + at).unwrap();
         assert_eq!(&*s.secret_key().unwrap(), &*sk);
@@ -1567,8 +1612,118 @@ mod tests {
             serde_json::json!(false),
         )
         .unwrap();
-        assert!(!t.s.tick(m + Duration::from_secs(15), w + Duration::from_secs(7200)));
+        // With lock on sleep off, a short sleep (under the auto-lock time) doesn't lock...
+        assert!(!t.s.tick(m + Duration::from_secs(15), w + Duration::from_secs(3720)));
         assert_eq!(t.s.state(), VaultState::Unlocked);
+        // ...but time asleep still counts towards auto-lock: macOS and Linux
+        // monotonic clocks stop during sleep, so idle can't rely on them alone.
+        assert!(t.s.tick(m + Duration::from_secs(20), w + Duration::from_secs(10_800)));
+        assert_eq!(t.s.state(), VaultState::Locked);
+    }
+
+    #[test]
+    fn a_new_vault_auto_locks_and_keeps_its_pending_key() {
+        let mut t = session();
+        let (m, w) = (Instant::now(), SystemTime::now());
+        let sk = t.s.create(PW, m).unwrap();
+        // The Emergency Kit isn't confirmed yet: auto-lock still applies.
+        assert_eq!(
+            tick_until(&mut t, m, w, Duration::ZERO, 10 * MIN),
+            Some(5 * MIN)
+        );
+        assert_eq!(t.s.state(), VaultState::Locked);
+        // Locking kept the new key: unlocking brings the Kit back with it.
+        t.s.unlock(PW, None, m + 6 * MIN).unwrap();
+        assert!(t.s.kit_pending());
+        assert_eq!(t.s.pending_kit_key().unwrap().as_deref(), Some(&*sk));
+    }
+
+    /// The app quit (allowed: the keychain has the key) before the Kit was
+    /// confirmed, and started again.
+    #[test]
+    fn an_unconfirmed_kit_comes_back_after_a_restart() {
+        let mut t = session();
+        let sk = t.s.create(PW, Instant::now()).unwrap();
+        assert!(!t.s.key_at_risk());
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        let mut s = VaultSession::new(&dir, t.keys.clone(), Some(KdfParams::FLOOR));
+        s.unlock(PW, None, Instant::now()).unwrap();
+        assert!(s.kit_pending());
+        assert_eq!(s.pending_kit_key().unwrap().as_deref(), Some(&*sk));
+        // The checkbox alone still isn't enough.
+        assert_eq!(s.kit_saved().unwrap_err(), SessionError::KitNotSaved);
+        s.key_copied();
+        s.kit_saved().unwrap();
+        // Confirmed for good: the next run doesn't ask.
+        let mut s = VaultSession::new(&dir, t.keys.clone(), Some(KdfParams::FLOOR));
+        s.unlock(PW, None, Instant::now()).unwrap();
+        assert!(!s.kit_pending());
+    }
+
+    #[test]
+    fn writing_the_kit_confirms_it_for_good() {
+        let mut t = session();
+        t.s.create(PW, Instant::now()).unwrap();
+        t.s.kit_written();
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        let mut s = VaultSession::new(&dir, t.keys.clone(), Some(KdfParams::FLOOR));
+        s.unlock(PW, None, Instant::now()).unwrap();
+        assert!(!s.kit_pending());
+    }
+
+    /// Saved while the vault was locked (the save dialog stayed open past
+    /// auto-lock): the next unlock records it.
+    #[test]
+    fn a_kit_saved_while_locked_is_recorded_at_the_next_unlock() {
+        let mut t = session();
+        let m = Instant::now();
+        t.s.create(PW, m).unwrap();
+        t.s.lock();
+        t.s.kit_written();
+        t.s.unlock(PW, None, m).unwrap();
+        assert!(!t.s.kit_pending());
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        let mut s = VaultSession::new(&dir, t.keys.clone(), Some(KdfParams::FLOOR));
+        s.unlock(PW, None, Instant::now()).unwrap();
+        assert!(!s.kit_pending());
+    }
+
+    /// Typing the Secret Key proves the user has a copy.
+    #[test]
+    fn a_typed_key_counts_as_a_saved_copy() {
+        let mut t = session();
+        let sk = t.s.create(PW, Instant::now()).unwrap();
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        let mut s = VaultSession::new(&dir, Arc::new(NoKeychain), Some(KdfParams::FLOOR));
+        s.unlock(PW, Some(&sk), Instant::now()).unwrap();
+        assert!(s.kit_pending());
+        s.kit_saved().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_vault_folder_and_label_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mut t = session();
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        t.s.create(PW, Instant::now()).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join(LABEL)), 0o600);
+        // An older install: unlocking tightens the folder.
+        t.s.lock();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        t.s.unlock(PW, None, Instant::now()).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+    }
+
+    #[test]
+    fn a_new_vault_locks_on_suspend() {
+        let mut t = session();
+        t.s.create(PW, Instant::now()).unwrap();
+        assert!(t.s.suspending());
+        assert_eq!(t.s.state(), VaultState::Locked);
     }
 
     #[test]

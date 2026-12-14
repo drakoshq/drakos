@@ -20,6 +20,13 @@ const SK_KEY_CHARS: usize = 26;
 const SK_CHARS: usize = 30;
 const NONCE: usize = 24;
 const TAG: usize = 16;
+
+// The cipher wipes its key when dropped: fails to build if the `zeroize`
+// feature on chacha20poly1305 is ever turned off.
+const _: fn() = || {
+    fn wipes_on_drop<T: ZeroizeOnDrop>() {}
+    wipes_on_drop::<XChaCha20Poly1305>();
+};
 const AAD_LABEL: &[u8] = b"drakos/v1";
 
 /// Fill `buf` from the operating system's secure random source.

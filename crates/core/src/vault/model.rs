@@ -351,6 +351,10 @@ mod b64_opt {
 struct Meta {
     vault_name: String,
     created_at: String,
+    /// A new vault whose Emergency Kit the user hasn't confirmed saving.
+    /// Absent (vaults made before it existed, or confirmed) means confirmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    kit_unconfirmed: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -643,6 +647,7 @@ impl Vault {
         let meta = Meta {
             vault_name: DEFAULT_VAULT_NAME.into(),
             created_at: now.clone(),
+            kit_unconfirmed: true,
         };
         let settings = Settings {
             auto_lock_minutes: 5,
@@ -772,6 +777,23 @@ impl Vault {
         }
         let mut meta = self.meta.1.clone();
         meta.vault_name = name.to_string();
+        self.write(&[put(self.meta.0, RecordRef::Meta(&meta))?])?;
+        self.meta.1 = meta;
+        Ok(())
+    }
+
+    /// The user hasn't confirmed saving this vault's Emergency Kit yet.
+    pub fn kit_unconfirmed(&self) -> bool {
+        self.meta.1.kit_unconfirmed
+    }
+
+    /// The Emergency Kit is saved: stop asking for it.
+    pub fn confirm_kit(&mut self) -> Result<(), ModelError> {
+        if !self.meta.1.kit_unconfirmed {
+            return Ok(());
+        }
+        let mut meta = self.meta.1.clone();
+        meta.kit_unconfirmed = false;
         self.write(&[put(self.meta.0, RecordRef::Meta(&meta))?])?;
         self.meta.1 = meta;
         Ok(())
@@ -1316,7 +1338,13 @@ impl Vault {
 
 #[cfg(test)]
 mod tests {
-    use super::iso;
+    use super::{Meta, iso};
+
+    #[test]
+    fn vaults_from_before_the_kit_marker_count_as_confirmed() {
+        let m: Meta = serde_json::from_str(r#"{"vault_name":"Work","created_at":"x"}"#).unwrap();
+        assert!(!m.kit_unconfirmed);
+    }
 
     #[test]
     fn iso_dates() {

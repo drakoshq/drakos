@@ -43,6 +43,33 @@ test("05 Set opens the dialog for that environment", async ({ page }) => {
   await expect(dialog.getByLabel("Name")).toHaveValue("RESEND_API_KEY");
 });
 
+test("an inherited secret says where it lives, and its owner's panel can delete it", async ({ page }) => {
+  await page.getByRole("row", { name: /NEXT_PUBLIC_URL/ }).click();
+  const panel = page.getByRole("complementary", { name: "NEXT_PUBLIC_URL" });
+  await expect(panel.getByText("Inherited from acme", { exact: true })).toBeVisible();
+  // Delete and Restore only work where the secret lives.
+  await expect(panel.getByRole("button", { name: "Restore" })).toHaveCount(0);
+  await panel.getByRole("button", { name: "More" }).click();
+  await expect(page.getByRole("menuitem", { name: "Delete secret" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Override in api" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Open in acme" }).click();
+  await expect(page).toHaveURL(/#\/secrets\/acme$/);
+  const owner = page.getByRole("complementary", { name: "NEXT_PUBLIC_URL" });
+  await expect(owner.getByText("Inherited from acme")).toHaveCount(0);
+  await owner.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Delete secret" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("Deleted NEXT_PUBLIC_URL")).toBeVisible();
+});
+
+test("overriding an inherited secret goes through the Add dialog", async ({ page }) => {
+  await page.getByRole("row", { name: /NEXT_PUBLIC_URL/ }).click();
+  await page.getByRole("complementary", { name: "NEXT_PUBLIC_URL" }).getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Override in api" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add secrets" });
+  await expect(dialog.getByLabel("Name")).toHaveValue("NEXT_PUBLIC_URL");
+});
+
 test("06 paste .env", async ({ page }, info) => {
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await page.getByRole("menuitem", { name: "Paste .env" }).click();
