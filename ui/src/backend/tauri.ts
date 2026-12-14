@@ -47,7 +47,15 @@ const tauriWindow: WindowApi = {
   isMaximized: () => getCurrentWindow().isMaximized(),
   onResized(cb) {
     const off = getCurrentWindow().onResized(() => cb());
-    return () => void off.then((f) => f());
+    // Without a listener there's nothing to remove; neither failure matters.
+    off.catch(() => {});
+    return () =>
+      void off
+        .then(async (unlisten) => {
+          // Typed as returning nothing, but Tauri's unlisten is async.
+          await (unlisten() as unknown);
+        })
+        .catch(() => {});
   },
 };
 

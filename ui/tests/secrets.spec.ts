@@ -106,6 +106,21 @@ test("06 submit adds rows", async ({ page }) => {
   await expect(page.getByRole("row", { name: /NEW_TWO/ })).toBeVisible();
 });
 
+test("Tab closes a menu and moves on instead of walking its items", async ({ page }) => {
+  const add = page.getByRole("button", { name: "Add", exact: true });
+  await add.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  // Focus went on to the next control, and closing didn't pull it back.
+  await expect(add).not.toBeFocused();
+  await expect(page.locator(":focus")).toHaveCount(1);
+  await add.click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(add).toBeFocused();
+});
+
 test("06 one secret validates the name", async ({ page }) => {
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await page.getByRole("menuitem", { name: "One secret" }).click();

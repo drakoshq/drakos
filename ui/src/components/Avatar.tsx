@@ -1,11 +1,13 @@
 import type { Profile } from "../backend/types";
 import { Icon } from "./Icon";
 
-/** First letters of the first and last words: "Alex Morgan" → "AM". */
+/** First letters of the first and last words: "Alex Morgan" → "AM". Whole
+ *  characters, so "𠮷田 太郎" gives "𠮷太", not half of a surrogate pair. */
 export function initials(name: string) {
   const words = name.trim().split(/\s+/).filter(Boolean);
-  const first = words[0]?.[0] ?? "";
-  const last = words.length > 1 ? (words[words.length - 1]?.[0] ?? "") : "";
+  const head = (w: string | undefined) => (w ? ([...w][0] ?? "") : "");
+  const first = head(words[0]);
+  const last = words.length > 1 ? head(words[words.length - 1]) : "";
   return (first + last).toUpperCase();
 }
 

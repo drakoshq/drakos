@@ -36,6 +36,20 @@ test("02 create vault", async ({ page }, info) => {
   await shot(page, "02-create-vault", info);
 });
 
+test("a failed create shows its error until the user edits or retries", async ({ page }) => {
+  await page.goto("/?fresh=1");
+  await page.evaluate(() => {
+    const b = (window as unknown as { __drakosBackend: { createVault(p: string): Promise<unknown> } }).__drakosBackend;
+    b.createVault = () => Promise.reject(new Error("Disk is full"));
+  });
+  await page.getByLabel("Password", { exact: true }).fill(FAKE_PASSWORD);
+  await page.getByLabel("Confirm password").fill(FAKE_PASSWORD);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("Disk is full")).toBeVisible();
+  await page.getByLabel("Confirm password").fill(FAKE_PASSWORD + "x");
+  await expect(page.getByText("Disk is full")).toHaveCount(0);
+});
+
 test("weak or mismatched passwords keep Continue disabled", async ({ page }) => {
   await page.goto("/?fresh=1");
   await page.getByLabel("Password", { exact: true }).fill("short");
