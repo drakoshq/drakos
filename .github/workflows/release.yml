@@ -62,6 +62,9 @@ jobs:
   # update, uninstall. See scripts/installer-test.ps1.
   installer-test:
     needs: bundle
+    # Only the Windows artifact is needed: a macOS runner that never starts
+    # mustn't skip this. A failed Windows bundle still fails the download.
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
