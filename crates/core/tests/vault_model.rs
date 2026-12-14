@@ -353,6 +353,21 @@ fn sibling_names_unique_case_insensitive() {
 }
 
 #[test]
+fn a_new_vault_needs_its_kit_confirmed_until_it_is() {
+    let (t, v, sk) = new_vault();
+    assert!(v.kit_unconfirmed());
+    drop(v);
+    // Survives a restart: it's in the sealed vault, not in memory.
+    let mut v = reopen(&t, &sk);
+    assert!(v.kit_unconfirmed());
+    v.confirm_kit().unwrap();
+    assert!(!v.kit_unconfirmed());
+    v.confirm_kit().unwrap();
+    drop(v);
+    assert!(!reopen(&t, &sk).kit_unconfirmed());
+}
+
+#[test]
 fn rename_vault_persists_after_reopen() {
     let (t, mut v, sk) = new_vault();
     v.rename("Work").unwrap();

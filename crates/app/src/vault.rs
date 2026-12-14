@@ -133,8 +133,12 @@ pub struct VaultSession {
     fresh_key: Option<Zeroizing<String>>,
     /// Created, and the user hasn't confirmed saving the Emergency Kit. Until
     /// then the new key may be the only copy: locking (by hand, idle or sleep)
-    /// keeps it for this run, and quitting asks first.
+    /// keeps it for this run, and quitting asks first. The vault keeps its own
+    /// marker, so the Kit comes back after a restart too.
     kit_pending: bool,
+    /// The Kit was confirmed while the vault was locked: record it in the
+    /// vault at the next unlock.
+    kit_confirm_due: bool,
     /// The Kit was written to a file or the key copied out: a copy exists
     /// outside this process. Confirming the Kit needs this.
     key_saved_elsewhere: bool,
@@ -168,6 +172,7 @@ impl VaultSession {
             vault: None,
             fresh_key: None,
             kit_pending: false,
+            kit_confirm_due: false,
             key_saved_elsewhere: false,
             key_in_keychain: false,
             last_active: Instant::now(),
@@ -286,9 +291,22 @@ impl VaultSession {
                 .or_else(|| self.pending_key())
                 .ok_or(SessionError::NoSecretKey)?,
         };
-        let vault = Vault::unlock(store, password, &sk)?;
+        let mut vault = Vault::unlock(store, password, &sk)?;
         if typed.is_some() {
             self.keys.set(&hex(&vault_id), &sk.display());
+        }
+        if vault.kit_unconfirmed() {
+            if self.kit_confirm_due {
+                // Best effort: if it can't be written, the Kit is asked for again.
+                self.kit_confirm_due = vault.confirm_kit().is_err();
+            } else if !self.kit_pending {
+                // Not confirmed in an earlier run: show the Kit again.
+                self.kit_pending = true;
+                self.fresh_key = Some(Zeroizing::new(sk.display()));
+                // Typing the key proves the user has a copy of it.
+                self.key_saved_elsewhere = typed.is_some();
+                self.key_in_keychain = self.stored_key(&vault_id).is_some();
+            }
         }
         self.name_hint = Some(vault.name().to_string());
         self.write_label(vault.name());
@@ -369,14 +387,29 @@ impl VaultSession {
         if self.kit_pending && !self.key_saved_elsewhere {
             return Err(SessionError::KitNotSaved);
         }
-        self.kit_pending = false;
+        self.confirm_kit()?;
         Ok(())
     }
 
     /// The Kit PDF was written to a file (from setup or Settings): it's saved.
     pub fn kit_written(&mut self) {
         self.key_saved_elsewhere = true;
+        // Best effort: if the vault can't record it, the Kit is asked for
+        // again at the next unlock, which is the safe side.
+        let _ = self.confirm_kit();
+    }
+
+    /// Marks the Kit saved, in the vault too (now, or at the next unlock).
+    fn confirm_kit(&mut self) -> Result<(), SessionError> {
         self.kit_pending = false;
+        match self.vault.as_mut() {
+            Some(v) => {
+                self.kit_confirm_due = false;
+                v.confirm_kit()?;
+            }
+            None => self.kit_confirm_due = true,
+        }
+        Ok(())
     }
 
     /// The Secret Key was copied to the clipboard.
@@ -1597,6 +1630,68 @@ mod tests {
         t.s.unlock(PW, None, m + 6 * MIN).unwrap();
         assert!(t.s.kit_pending());
         assert_eq!(t.s.pending_kit_key().unwrap().as_deref(), Some(&*sk));
+    }
+
+    /// The app quit (allowed: the keychain has the key) before the Kit was
+    /// confirmed, and started again.
+    #[test]
+    fn an_unconfirmed_kit_comes_back_after_a_restart() {
+        let mut t = session();
+        let sk = t.s.create(PW, Instant::now()).unwrap();
+        assert!(!t.s.key_at_risk());
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        let mut s = VaultSession::new(&dir, t.keys.clone(), Some(KdfParams::FLOOR));
+        s.unlock(PW, None, Instant::now()).unwrap();
+        assert!(s.kit_pending());
+        assert_eq!(s.pending_kit_key().unwrap().as_deref(), Some(&*sk));
+        // The checkbox alone still isn't enough.
+        assert_eq!(s.kit_saved().unwrap_err(), SessionError::KitNotSaved);
+        s.key_copied();
+        s.kit_saved().unwrap();
+        // Confirmed for good: the next run doesn't ask.
+        let mut s = VaultSession::new(&dir, t.keys.clone(), Some(KdfParams::FLOOR));
+        s.unlock(PW, None, Instant::now()).unwrap();
+        assert!(!s.kit_pending());
+    }
+
+    #[test]
+    fn writing_the_kit_confirms_it_for_good() {
+        let mut t = session();
+        t.s.create(PW, Instant::now()).unwrap();
+        t.s.kit_written();
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        let mut s = VaultSession::new(&dir, t.keys.clone(), Some(KdfParams::FLOOR));
+        s.unlock(PW, None, Instant::now()).unwrap();
+        assert!(!s.kit_pending());
+    }
+
+    /// Saved while the vault was locked (the save dialog stayed open past
+    /// auto-lock): the next unlock records it.
+    #[test]
+    fn a_kit_saved_while_locked_is_recorded_at_the_next_unlock() {
+        let mut t = session();
+        let m = Instant::now();
+        t.s.create(PW, m).unwrap();
+        t.s.lock();
+        t.s.kit_written();
+        t.s.unlock(PW, None, m).unwrap();
+        assert!(!t.s.kit_pending());
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        let mut s = VaultSession::new(&dir, t.keys.clone(), Some(KdfParams::FLOOR));
+        s.unlock(PW, None, Instant::now()).unwrap();
+        assert!(!s.kit_pending());
+    }
+
+    /// Typing the Secret Key proves the user has a copy.
+    #[test]
+    fn a_typed_key_counts_as_a_saved_copy() {
+        let mut t = session();
+        let sk = t.s.create(PW, Instant::now()).unwrap();
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        let mut s = VaultSession::new(&dir, Arc::new(NoKeychain), Some(KdfParams::FLOOR));
+        s.unlock(PW, Some(&sk), Instant::now()).unwrap();
+        assert!(s.kit_pending());
+        s.kit_saved().unwrap();
     }
 
     #[test]
