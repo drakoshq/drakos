@@ -55,18 +55,19 @@ impl PrefsState {
     }
 }
 
-/// `$DRAKOS_PREFS_DIR/prefs.json` (tests) or the OS app-config folder.
+/// `$DRAKOS_PREFS_DIR/prefs.json` (debug builds, for tests) or the OS
+/// app-config folder.
 fn prefs_path(app: &AppHandle) -> tauri::Result<PathBuf> {
-    let dir = match std::env::var_os("DRAKOS_PREFS_DIR") {
+    let dir = match std::env::var_os("DRAKOS_PREFS_DIR").filter(|_| cfg!(debug_assertions)) {
         Some(d) => PathBuf::from(d),
         None => app.path().app_config_dir()?,
     };
     Ok(dir.join("prefs.json"))
 }
 
-/// `$DRAKOS_DATA_DIR` (tests) or the OS app-data folder.
+/// `$DRAKOS_DATA_DIR` (debug builds, for tests) or the OS app-data folder.
 fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
-    match std::env::var_os("DRAKOS_DATA_DIR") {
+    match std::env::var_os("DRAKOS_DATA_DIR").filter(|_| cfg!(debug_assertions)) {
         Some(d) => Ok(PathBuf::from(d)),
         None => app.path().app_data_dir(),
     }
