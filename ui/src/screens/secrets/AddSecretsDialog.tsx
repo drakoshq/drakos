@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useToast } from "../../app/toast";
 import { useBackend } from "../../backend/context";
@@ -36,18 +36,30 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
   const [value, setValue] = useState("");
   const [text, setText] = useState("");
   const [editing, setEditing] = useState(true);
-  const [preview, setPreview] = useState<EnvPreview>({ entries: [], errors: [] });
+  // A preview is for the text, project and environment it was asked about;
+  // saving waits until the one on screen matches what would be saved.
+  const previewKey = JSON.stringify([text, project, env]);
+  const [previewed, setPreviewed] = useState<{ key: string; preview: EnvPreview | null; error: string | null }>({
+    key: "",
+    preview: null,
+    error: null,
+  });
+  const preview = previewed.preview ?? { entries: [], errors: [] };
+  const previewFresh = previewed.key === previewKey && previewed.preview !== null;
   // One save at a time: a double click must not add the same value twice.
   const [saving, setSaving] = useState(false);
   const saving_ = useRef(false);
 
   useEffect(() => {
     let live = true;
+    const key = JSON.stringify([text, project, env]);
     backend.previewEnv(text, project, env).then(
       (p) => {
-        if (live) setPreview(p);
+        if (live) setPreviewed({ key, preview: p, error: null });
       },
-      () => {},
+      (e: unknown) => {
+        if (live) setPreviewed({ key, preview: null, error: e instanceof Error ? e.message : "Couldn't read the text" });
+      },
     );
     return () => {
       live = false;
@@ -56,10 +68,11 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
 
   const nameError = mode === "one" && name && !NAME.test(name) ? "Use A–Z, 0–9 and _" : null;
   const count = mode === "one" ? (name && value && !nameError ? 1 : 0) : preview.entries.length;
-  const blocked = mode === "one" ? count === 0 : count === 0 || preview.errors.length > 0;
+  const blocked = mode === "one" ? count === 0 : !previewFresh || count === 0 || preview.errors.length > 0;
   const submitLabel = mode === "one" || count === 1 ? "Add secret" : count === 0 ? "Add secrets" : `Add ${count} secrets`;
 
-  async function submit() {
+  async function submit(e?: FormEvent) {
+    e?.preventDefault();
     if (blocked || saving_.current) return;
     saving_.current = true;
     setSaving(true);
@@ -102,41 +115,49 @@ export function AddSecretsDialog({ project: initialProject, initialEnv, initialM
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={blocked || saving} onClick={submit}>
+          <Button type="submit" form="add-secrets" variant="primary" disabled={blocked || saving}>
             {submitLabel}
           </Button>
         </>
       }
     >
-      <div className="row gap12" style={{ marginBottom: 16 }}>
-        <Seg label="How to add" options={[MODES.one, MODES.paste]} value={MODES[mode]} onChange={(v) => setMode(v === MODES.one ? "one" : "paste")} />
-        <span className="grow" />
-        <span className="l13 dim">to</span>
-        <Select label="Project" icon="folder" value={project.join(" / ")} options={projectOptions} onChange={(v) => setProject(v.split(" / "))} />
-        <Select<EnvName> label="Environment" value={env} options={ENVS} onChange={setEnv} />
-      </div>
-      {mode === "one" ? (
-        <>
-          <Field label="Name" value={name} onChange={(v) => setName(v.trim())} error={nameError} placeholder="RESEND_API_KEY" />
-          <Field label="Value" labelStyle={{ marginTop: 14 }} value={value} onChange={setValue} secret />
-        </>
-      ) : (
-        <>
-          <PasteBox text={text} onChange={setText} editing={editing || !text} setEditing={setEditing} errorLines={new Set(preview.errors.map((e) => e.line))} />
-          {preview.errors[0] && <div className="ferr">{preview.errors[0].message}</div>}
-          {preview.entries.length > 0 && (
-            <div style={{ marginTop: 18 }}>
-              <span className="lab">{preview.entries.length === 1 ? "1 secret" : `${preview.entries.length} secrets`}</span>
-              {preview.entries.map((e) => (
-                <div className="row l14" style={{ height: 32 }} key={e.line}>
-                  <span className="grow">{e.name}</span>
-                  {e.status === "new" ? <span className="l13 dim">New</span> : <span className="l13 warn">Replaces current value</span>}
-                </div>
-              ))}
-            </div>
-          )}
-        </>
-      )}
+      {/* A form, so Enter in Name or Value adds the secret. */}
+      <form id="add-secrets" onSubmit={submit}>
+        <div className="row gap12" style={{ marginBottom: 16 }}>
+          <Seg label="How to add" options={[MODES.one, MODES.paste]} value={MODES[mode]} onChange={(v) => setMode(v === MODES.one ? "one" : "paste")} />
+          <span className="grow" />
+          <span className="l13 dim">to</span>
+          <Select label="Project" icon="folder" value={project.join(" / ")} options={projectOptions} onChange={(v) => setProject(v.split(" / "))} />
+          <Select<EnvName> label="Environment" value={env} options={ENVS} onChange={setEnv} />
+        </div>
+        {mode === "one" ? (
+          <>
+            <Field label="Name" value={name} onChange={(v) => setName(v.trim())} error={nameError} placeholder="RESEND_API_KEY" />
+            <Field label="Value" labelStyle={{ marginTop: 14 }} value={value} onChange={setValue} secret />
+          </>
+        ) : (
+          <>
+            <PasteBox text={text} onChange={setText} editing={editing || !text} setEditing={setEditing} errorLines={new Set(preview.errors.map((e) => e.line))} />
+            {preview.errors[0] && <div className="ferr">{preview.errors[0].message}</div>}
+            {previewed.key === previewKey && previewed.error && (
+              <div className="ferr" role="alert">
+                {previewed.error}
+              </div>
+            )}
+            {preview.entries.length > 0 && (
+              <div style={{ marginTop: 18 }}>
+                <span className="lab">{preview.entries.length === 1 ? "1 secret" : `${preview.entries.length} secrets`}</span>
+                {preview.entries.map((e) => (
+                  <div className="row l14" style={{ height: 32 }} key={e.line}>
+                    <span className="grow">{e.name}</span>
+                    {e.status === "new" ? <span className="l13 dim">New</span> : <span className="l13 warn">Replaces current value</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </form>
     </Dialog>
   );
 }

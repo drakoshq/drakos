@@ -106,6 +106,53 @@ test("06 submit adds rows", async ({ page }) => {
   await expect(page.getByRole("row", { name: /NEW_TWO/ })).toBeVisible();
 });
 
+test("saving waits for the preview of what's typed now", async ({ page }) => {
+  // Previews answer slowly; the Add button mustn't act on the last one.
+  await page.evaluate(() => {
+    const b = (window as unknown as { __drakosBackend: Record<string, (...a: unknown[]) => Promise<unknown>> }).__drakosBackend;
+    const real = b.previewEnv!.bind(b);
+    b.previewEnv = async (...a: unknown[]) => {
+      const v = await real(...a);
+      await new Promise((r) => setTimeout(r, 400));
+      return v;
+    };
+  });
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Paste .env" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add secrets" });
+  const box = dialog.getByRole("textbox");
+  await box.fill("NEW_ONE=1");
+  await expect(dialog.getByRole("button", { name: "Add secret" })).toBeEnabled();
+  await box.fill("NEW_ONE=1\nNEW_TWO=2");
+  await expect(dialog.getByRole("button", { name: /^Add/ })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Add 2 secrets" })).toBeEnabled();
+});
+
+test("a preview that fails says so and blocks saving", async ({ page }) => {
+  await page.evaluate(() => {
+    const b = (window as unknown as { __drakosBackend: Record<string, (...a: unknown[]) => Promise<unknown>> }).__drakosBackend;
+    b.previewEnv = () => Promise.reject(new Error("The app isn't answering"));
+  });
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Paste .env" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add secrets" });
+  await dialog.getByRole("textbox").fill("NEW_ONE=1");
+  await expect(dialog.getByText("The app isn't answering")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /^Add/ })).toBeDisabled();
+});
+
+test("Enter in the value adds one secret", async ({ page }) => {
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("menuitem", { name: "One secret" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add secrets" });
+  await dialog.getByLabel("Name").fill("ENTER_KEY");
+  await dialog.getByLabel("Value").fill("v");
+  await dialog.getByLabel("Value").press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Added 1 secret")).toBeVisible();
+  await expect(page.getByRole("row", { name: /ENTER_KEY/ })).toBeVisible();
+});
+
 test("Tab closes a menu and moves on instead of walking its items", async ({ page }) => {
   const add = page.getByRole("button", { name: "Add", exact: true });
   await add.click();
