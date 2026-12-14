@@ -12,7 +12,7 @@ use drakos_core::ipc::VaultState;
 use drakos_core::vault::tasks::{AgentView, RuleView, TaskDetail, TaskList};
 use drakos_core::vault::{
     Actor, Env, EnvPreview, Header, ModelError, Profile, ProjectNode, SecretDetail, SecretsView,
-    Settings, Store, Vault, VaultError,
+    Settings, Store, Vault, VaultError, owner_only,
 };
 use drakos_platform::clipboard::Clipboard;
 use drakos_platform::keychain::KeyStore;
@@ -186,8 +186,9 @@ impl VaultSession {
     }
 
     /// Best effort: a missing label only means the lock screen says "Drakos".
+    /// Owner-only, like the vault: the name is private too.
     fn write_label(&self, name: &str) {
-        let _ = std::fs::write(self.path.with_file_name(LABEL), name);
+        let _ = write_private(&self.path.with_file_name(LABEL), name.as_bytes());
     }
 
     pub fn rename(&mut self, name: &str) -> Result<(), SessionError> {
@@ -249,6 +250,7 @@ impl VaultSession {
         }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|_| VaultError::Io)?;
+            owner_only(dir).map_err(|_| VaultError::Io)?;
         }
         let kdf = match self.kdf {
             Some(k) => k,
@@ -292,6 +294,10 @@ impl VaultSession {
                 .ok_or(SessionError::NoSecretKey)?,
         };
         let mut vault = Vault::unlock(store, password, &sk)?;
+        // Folders made before they were owner-only. Best effort.
+        if let Some(dir) = self.path.parent() {
+            let _ = owner_only(dir);
+        }
         if typed.is_some() {
             self.keys.set(&hex(&vault_id), &sk.display());
         }
@@ -1692,6 +1698,24 @@ mod tests {
         s.unlock(PW, Some(&sk), Instant::now()).unwrap();
         assert!(s.kit_pending());
         s.kit_saved().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_vault_folder_and_label_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mut t = session();
+        let dir = t.s.path().parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        t.s.create(PW, Instant::now()).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join(LABEL)), 0o600);
+        // An older install: unlocking tightens the folder.
+        t.s.lock();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        t.s.unlock(PW, None, Instant::now()).unwrap();
+        assert_eq!(mode(&dir), 0o700);
     }
 
     #[test]
