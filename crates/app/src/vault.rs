@@ -132,8 +132,8 @@ pub struct VaultSession {
     /// when the keychain isn't available. Dropped on lock once the Kit is saved.
     fresh_key: Option<Zeroizing<String>>,
     /// Created, and the user hasn't confirmed saving the Emergency Kit. Until
-    /// then the new key may be the only copy: no auto-lock, and a manual lock
-    /// keeps it for this run.
+    /// then the new key may be the only copy: locking (by hand, idle or sleep)
+    /// keeps it for this run, and quitting asks first.
     kit_pending: bool,
     /// The Kit was written to a file or the key copied out: a copy exists
     /// outside this process. Confirming the Kit needs this.
@@ -141,6 +141,9 @@ pub struct VaultSession {
     /// The OS keychain took the new key, so a restart on this device can unlock.
     key_in_keychain: bool,
     last_active: Instant,
+    /// Time the machine spent asleep since `last_active`, which a monotonic
+    /// clock that stops during suspend (Linux, macOS) doesn't see.
+    asleep: Duration,
     locked_at: String,
     name_hint: Option<String>,
     sleep: SleepDetector,
@@ -168,6 +171,7 @@ impl VaultSession {
             key_saved_elsewhere: false,
             key_in_keychain: false,
             last_active: Instant::now(),
+            asleep: Duration::ZERO,
             locked_at: drakos_core::vault::model::now_iso(),
             name_hint,
             sleep: SleepDetector::new(),
@@ -253,7 +257,7 @@ impl VaultSession {
         self.vault = Some(vault);
         self.fresh_key = Some(shown.clone());
         self.kit_pending = true;
-        self.last_active = now;
+        self.active(now);
         self.opened();
         Ok(shown)
     }
@@ -289,7 +293,7 @@ impl VaultSession {
         self.name_hint = Some(vault.name().to_string());
         self.write_label(vault.name());
         self.vault = Some(vault);
-        self.last_active = now;
+        self.active(now);
         self.opened();
         Ok(())
     }
@@ -402,24 +406,32 @@ impl VaultSession {
             .vault
             .as_ref()
             .is_some_and(|v| v.settings().lock_on_sleep);
-        wants && !self.kit_pending && self.lock()
+        wants && self.lock()
     }
 
     pub fn touch(&mut self, now: Instant) {
         if self.vault.is_some() {
-            self.last_active = now;
+            self.active(now);
         }
     }
 
-    /// Called every few seconds. Locks after the idle time, or when the machine
-    /// slept. `true` if it locked now.
+    fn active(&mut self, now: Instant) {
+        self.last_active = now;
+        self.asleep = Duration::ZERO;
+    }
+
+    /// Called every few seconds. Locks after the idle time (time asleep
+    /// included), or when the machine slept. `true` if it locked now.
     pub fn tick(&mut self, mono: Instant, wall: SystemTime) -> bool {
         let slept = self.sleep.tick(wall, mono);
+        self.asleep = self.asleep.saturating_add(self.sleep.ahead());
         let Some(v) = &self.vault else { return false };
         let s = v.settings();
-        let idle = mono.saturating_duration_since(self.last_active)
+        let idle = mono
+            .saturating_duration_since(self.last_active)
+            .saturating_add(self.asleep)
             >= Duration::from_secs(u64::from(s.auto_lock_minutes) * 60);
-        if (idle || (slept && s.lock_on_sleep)) && !self.kit_pending {
+        if idle || (slept && s.lock_on_sleep) {
             return self.lock();
         }
         false
@@ -1378,12 +1390,10 @@ mod tests {
     }
 
     #[test]
-    fn suspending_locks_unless_off_or_the_kit_is_pending() {
+    fn suspending_locks_unless_off() {
         let mut t = session();
         let m = Instant::now();
         t.s.create(PW, m).unwrap();
-        // The new key may be the only copy: suspend doesn't lock it away.
-        assert!(!t.s.suspending());
         t.s.key_copied();
         t.s.kit_saved().unwrap();
         assert!(t.s.suspending());
@@ -1452,17 +1462,13 @@ mod tests {
         let mut s = VaultSession::new(dir.path(), Arc::new(NoKeychain), Some(KdfParams::FLOOR));
         let (m, w) = (Instant::now(), SystemTime::now());
         let sk = s.create(PW, m).unwrap();
-        // Reading the Kit isn't activity, but it mustn't auto-lock away the only copy.
-        let mut at = Duration::ZERO;
-        while at < 20 * MIN {
-            at += Duration::from_secs(20);
-            assert!(
-                !s.tick(m + at, w + at),
-                "auto-locked on the Kit screen at {at:?}"
-            );
-        }
-        // Locked by hand (tray) before saving: the key is still known this run.
-        assert!(s.lock());
+        // Idle on the Kit screen: it auto-locks like any vault, and the key is
+        // still known this run, so the password alone opens it again.
+        let at = 5 * MIN;
+        assert_eq!(
+            tick_until_from(&mut s, m, w, Duration::ZERO, 20 * MIN),
+            Some(at)
+        );
         assert!(!s.needs_secret_key());
         s.unlock(PW, None, m + at).unwrap();
         assert_eq!(&*s.secret_key().unwrap(), &*sk);
@@ -1567,8 +1573,38 @@ mod tests {
             serde_json::json!(false),
         )
         .unwrap();
-        assert!(!t.s.tick(m + Duration::from_secs(15), w + Duration::from_secs(7200)));
+        // With lock on sleep off, a short sleep (under the auto-lock time) doesn't lock...
+        assert!(!t.s.tick(m + Duration::from_secs(15), w + Duration::from_secs(3720)));
         assert_eq!(t.s.state(), VaultState::Unlocked);
+        // ...but time asleep still counts towards auto-lock: macOS and Linux
+        // monotonic clocks stop during sleep, so idle can't rely on them alone.
+        assert!(t.s.tick(m + Duration::from_secs(20), w + Duration::from_secs(10_800)));
+        assert_eq!(t.s.state(), VaultState::Locked);
+    }
+
+    #[test]
+    fn a_new_vault_auto_locks_and_keeps_its_pending_key() {
+        let mut t = session();
+        let (m, w) = (Instant::now(), SystemTime::now());
+        let sk = t.s.create(PW, m).unwrap();
+        // The Emergency Kit isn't confirmed yet: auto-lock still applies.
+        assert_eq!(
+            tick_until(&mut t, m, w, Duration::ZERO, 10 * MIN),
+            Some(5 * MIN)
+        );
+        assert_eq!(t.s.state(), VaultState::Locked);
+        // Locking kept the new key: unlocking brings the Kit back with it.
+        t.s.unlock(PW, None, m + 6 * MIN).unwrap();
+        assert!(t.s.kit_pending());
+        assert_eq!(t.s.pending_kit_key().unwrap().as_deref(), Some(&*sk));
+    }
+
+    #[test]
+    fn a_new_vault_locks_on_suspend() {
+        let mut t = session();
+        t.s.create(PW, Instant::now()).unwrap();
+        assert!(t.s.suspending());
+        assert_eq!(t.s.state(), VaultState::Locked);
     }
 
     #[test]
