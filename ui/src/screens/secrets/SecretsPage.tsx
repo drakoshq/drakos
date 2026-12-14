@@ -88,6 +88,9 @@ export function SecretsPage({ project }: { project: string[] }) {
       panel={
         selected && (
           <SecretPanel
+            // One panel per secret: a delete confirmation (or anything else
+            // in progress) never carries over to the next selection.
+            key={`${key}:${selected}`}
             project={project}
             owner={inheritedSel ? project.slice(0, -1) : undefined}
             name={selected}

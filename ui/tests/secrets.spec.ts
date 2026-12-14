@@ -62,6 +62,17 @@ test("an inherited secret says where it lives, and its owner's panel can delete 
   await expect(page.getByText("Deleted NEXT_PUBLIC_URL")).toBeVisible();
 });
 
+test("a delete confirmation belongs to the secret it was opened for", async ({ page }) => {
+  await page.getByRole("row", { name: /RESEND_API_KEY/ }).click();
+  await page.getByRole("complementary", { name: "RESEND_API_KEY" }).getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Delete secret" }).click();
+  await expect(page.getByRole("dialog", { name: "Delete RESEND_API_KEY?" })).toBeVisible();
+  // Another secret is picked while the confirmation is open (the dialog doesn't trap clicks on rows).
+  await page.getByRole("row", { name: /JWT_SIGNING_SECRET/ }).dispatchEvent("click");
+  await expect(page.getByRole("complementary", { name: "JWT_SIGNING_SECRET" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
 test("overriding an inherited secret goes through the Add dialog", async ({ page }) => {
   await page.getByRole("row", { name: /NEXT_PUBLIC_URL/ }).click();
   await page.getByRole("complementary", { name: "NEXT_PUBLIC_URL" }).getByRole("button", { name: "More" }).click();
