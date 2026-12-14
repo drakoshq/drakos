@@ -148,6 +148,9 @@ pub struct VaultSession {
     /// Time the machine spent asleep since `last_active`, which a monotonic
     /// clock that stops during suspend (Linux, macOS) doesn't see.
     asleep: Duration,
+    /// Sleep the next tick will report that happened before `last_active`:
+    /// activity after waking cancels it.
+    asleep_before_active: Duration,
     locked_at: String,
     name_hint: Option<String>,
     sleep: SleepDetector,
@@ -177,6 +180,7 @@ impl VaultSession {
             key_in_keychain: false,
             last_active: Instant::now(),
             asleep: Duration::ZERO,
+            asleep_before_active: Duration::ZERO,
             locked_at: drakos_core::vault::model::now_iso(),
             name_hint,
             sleep: SleepDetector::new(),
@@ -454,22 +458,30 @@ impl VaultSession {
         wants && self.lock()
     }
 
-    pub fn touch(&mut self, now: Instant) {
+    pub fn touch(&mut self, mono: Instant, wall: SystemTime) {
         if self.vault.is_some() {
-            self.active(now);
+            self.active(mono);
+            // Sleep since the last tick happened before this: not idle time.
+            // The sleep detector still sees it, for lock on sleep.
+            self.asleep_before_active = self.sleep.pending_ahead(wall, mono);
         }
     }
 
     fn active(&mut self, now: Instant) {
         self.last_active = now;
         self.asleep = Duration::ZERO;
+        self.asleep_before_active = Duration::ZERO;
     }
 
     /// Called every few seconds. Locks after the idle time (time asleep
     /// included), or when the machine slept. `true` if it locked now.
     pub fn tick(&mut self, mono: Instant, wall: SystemTime) -> bool {
         let slept = self.sleep.tick(wall, mono);
-        self.asleep = self.asleep.saturating_add(self.sleep.ahead());
+        let after_active = self
+            .sleep
+            .ahead()
+            .saturating_sub(std::mem::take(&mut self.asleep_before_active));
+        self.asleep = self.asleep.saturating_add(after_active);
         let Some(v) = &self.vault else { return false };
         let s = v.settings();
         let idle = mono
@@ -703,7 +715,7 @@ pub fn close_would_lose_key(app: &AppHandle) -> bool {
 
 #[tauri::command(async)]
 pub fn vault_touch(state: State<'_, SessionState>) -> Res<()> {
-    state.get().touch(Instant::now());
+    state.get().touch(Instant::now(), SystemTime::now());
     Ok(())
 }
 
@@ -1580,7 +1592,7 @@ mod tests {
         t.s.key_copied();
         t.s.kit_saved().unwrap();
         assert_eq!(tick_until(&mut t, m, w, Duration::ZERO, 4 * MIN), None);
-        t.s.touch(m + 4 * MIN);
+        t.s.touch(m + 4 * MIN, w + 4 * MIN);
         assert_eq!(tick_until(&mut t, m, w, 4 * MIN, 20 * MIN), Some(9 * MIN));
     }
 
@@ -1758,6 +1770,37 @@ mod tests {
         assert_eq!(std::fs::read(t.s.path()).unwrap(), before);
         // Its own name is still refused.
         assert!(backup_into(&t.s, t.s.path()).is_err());
+    }
+
+    /// Lock on sleep off: waking after ten minutes and using Drakos before the
+    /// ticker runs doesn't lock it; idle time counts from that activity.
+    #[test]
+    fn activity_after_waking_cancels_the_sleep_before_it() {
+        let mut t = session();
+        let (m, w) = (Instant::now(), SystemTime::now());
+        t.s.create(PW, m).unwrap();
+        t.s.key_copied();
+        t.s.kit_saved().unwrap();
+        apply_setting(
+            t.s.vault_mut().unwrap(),
+            "lockOnSleep",
+            serde_json::json!(false),
+        )
+        .unwrap();
+        let s = Duration::from_secs;
+        assert!(!t.s.tick(m + s(5), w + s(5)));
+        t.s.touch(m + s(10), w + s(610));
+        assert!(!t.s.tick(m + s(15), w + s(615)), "the sleep came first");
+        assert_eq!(t.s.state(), VaultState::Unlocked);
+        let mut at = s(15);
+        let locked = loop {
+            at += s(20);
+            if t.s.tick(m + at, w + s(600) + at) {
+                break at;
+            }
+            assert!(at < s(900));
+        };
+        assert_eq!(locked, s(10) + 5 * MIN + s(5), "5 min after the activity");
     }
 
     #[test]

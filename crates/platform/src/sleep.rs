@@ -21,11 +21,27 @@ pub struct SleepDetector {
 }
 
 impl SleepDetector {
+    /// Starts from now, so a suspend before the first tick still counts.
     pub fn new() -> Self {
+        Self::starting_at(SystemTime::now(), Instant::now())
+    }
+
+    /// Starts from the given clocks (tests).
+    pub fn starting_at(wall: SystemTime, mono: Instant) -> Self {
         SleepDetector {
-            last: None,
+            last: Some((wall, mono)),
             ahead: Duration::ZERO,
         }
+    }
+
+    /// How far the wall clock has run ahead of the monotonic clock since the
+    /// last tick, without ticking: time asleep the next tick will report.
+    pub fn pending_ahead(&self, wall: SystemTime, mono: Instant) -> Duration {
+        self.last.map_or(Duration::ZERO, |(lw, lm)| {
+            wall.duration_since(lw)
+                .unwrap_or(Duration::ZERO)
+                .saturating_sub(mono.saturating_duration_since(lm))
+        })
     }
 
     /// `true` when the machine slept since the last tick: either clock jumped
@@ -116,10 +132,20 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime};
 
     fn start() -> (SleepDetector, SystemTime, Instant) {
-        let mut d = SleepDetector::new();
         let (w, m) = (SystemTime::now(), Instant::now());
-        assert!(!d.tick(w, m), "the first tick is never sleep");
+        let mut d = SleepDetector::starting_at(w, m);
+        assert!(!d.tick(w, m), "no time passed");
         (d, w, m)
+    }
+
+    #[test]
+    fn a_suspend_before_the_first_tick_counts() {
+        let (w, m) = (SystemTime::now(), Instant::now());
+        let mut d = SleepDetector::starting_at(w, m);
+        let s = |n| Duration::from_secs(n);
+        assert_eq!(d.pending_ahead(w + s(65), m + s(5)), s(60));
+        assert!(d.tick(w + s(65), m + s(5)));
+        assert_eq!(d.ahead(), s(60));
     }
 
     #[test]

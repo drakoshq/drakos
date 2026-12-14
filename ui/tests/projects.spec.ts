@@ -192,8 +192,24 @@ test("a well-formed but wrong Secret Key doesn't blame the password", async ({ p
   await expect(page.getByText("Wrong password or Secret Key")).toBeVisible();
 });
 
-type Hook = { emit(name: string): void };
-const emitLocked = (page: Page) => page.evaluate(() => (window as unknown as { __drakosPrefs: Hook }).__drakosPrefs.emit("locked"));
+type Hook = { __drakosPrefs: { emit(name: string): void }; __drakosBackend: { lock(): Promise<void> } };
+/** The app locks (tray, auto-lock, sleep), then tells the window. */
+const emitLocked = (page: Page) =>
+  page.evaluate(async () => {
+    const w = window as unknown as Hook;
+    await w.__drakosBackend.lock();
+    w.__drakosPrefs.emit("locked");
+  });
+
+test("a stale locked event doesn't close a vault that's open", async ({ page }) => {
+  await unlock(page);
+  // A lock from an earlier session, announced after the user was back in.
+  await page.evaluate(() => (window as unknown as Hook).__drakosPrefs.emit("locked"));
+  // Long enough for the window to ask the app and act on the answer.
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("button", { name: "Add" })).toBeVisible();
+  await expect(page.getByLabel("Master password")).toHaveCount(0);
+});
 
 test("the app locking clears a revealed value and an open dialog", async ({ page }) => {
   await unlock(page);

@@ -31,6 +31,8 @@ if (inTauri()) {
 } else {
   const memory = new MemoryPrefs(params);
   (window as unknown as { __drakosPrefs: MemoryPrefs }).__drakosPrefs = memory;
+  // Tests drive the fake app side (for example locking it, as the tray does).
+  (window as unknown as { __drakosBackend: Backend }).__drakosBackend = backend;
   prefs = memory;
 }
 

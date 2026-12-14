@@ -87,7 +87,19 @@ export function App() {
   // The tray's Lock item, auto-lock and lock on sleep: the app has already locked.
   const { store } = usePrefs();
   useEffect(() => store.onEvent("lock", () => vault === "unlocked" && void lock()), [store, lock, vault]);
-  useEffect(() => store.onEvent("locked", () => vault === "unlocked" && lockedUi()), [store, lockedUi, vault]);
+  // The event can be stale: a lock that released the session before emitting,
+  // with the user already back in. Apply it only if the app is still locked.
+  useEffect(
+    () =>
+      store.onEvent("locked", () => {
+        if (vault !== "unlocked") return;
+        void backend
+          .vaultState()
+          .catch(() => "locked" as const)
+          .then((now) => now !== "unlocked" && lockedUi());
+      }),
+    [store, lockedUi, vault, backend],
+  );
 
   // After an unlock or create reply, match what the app really has: a lock from
   // the tray or sleep can land while the request runs, and its event may arrive first.
