@@ -65,13 +65,30 @@ test("addSecrets adds rows", async () => {
 
 test("copySecret clears in 30 s and setup command is fixed", async () => {
   expect(await fake().copySecret(["acme", "api"], "RESEND_API_KEY", "Production")).toEqual({ clearsInSeconds: 30 });
-  expect(await fake().copySetupCommand()).toBe("claude mcp add drakos -- drakos mcp");
+  expect(await fake().copySetupCommand("Claude Code")).toBe("claude mcp add drakos -- drakos mcp");
+  expect(await fake().copySetupCommand("Codex")).toBe("codex mcp add drakos -- drakos mcp");
 });
 
-test("decideTask updates status", async () => {
+test("approving needs the card's fingerprint", async () => {
   const f = fake();
-  await f.decideTask("t-stripe", "approve", false);
-  expect((await f.task("t-stripe")).status).toBe("done");
+  await expect(f.decideTask("t-stripe", "approve", false, "stale")).rejects.toThrow("This request changed. Check it again");
+  const t = await f.task("t-stripe");
+  await f.decideTask("t-stripe", "approve", true, t.fingerprint);
+  const done = await f.task("t-stripe");
+  expect(done.status).toBe("done");
+  expect(done.fingerprint).toBeNull();
+  expect((await f.tasks()).counts["needs-you"]).toBe(0);
+  const rule = (await f.agents()).alwaysAllowed[0]!;
+  expect([rule.site, rule.target, rule.agent]).toEqual(["stripe.com", "harbor", "Claude Code"]);
+  await expect(f.decideTask("t-stripe", "deny", false, null)).rejects.toThrow("Not found");
+});
+
+test("a capture request can be cancelled but not approved", async () => {
+  const f = fake();
+  await expect(f.decideTask("t-resend", "approve", false, null)).rejects.toThrow("Nothing to approve yet");
+  await f.decideTask("t-resend", "deny", false, null);
+  expect((await f.task("t-resend")).status).toBe("denied");
+  expect((await f.tasks()).counts.running).toBe(0);
 });
 
 test("previewEnv replaces only where the secret has a value in that environment", async () => {

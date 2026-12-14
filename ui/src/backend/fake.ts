@@ -2,6 +2,7 @@
 // desktop app uses TauriBackend and the real vault.
 
 import * as fx from "./fixtures";
+import { SETUP_COMMANDS } from "../lib/setup";
 import {
   ENVS,
   type AgentsView,
@@ -19,6 +20,7 @@ import {
   type SecretRow,
   type SecretsView,
   type Settings,
+  type SetupAgent,
   type TaskDetail,
   type TaskList,
   type UnlockResult,
@@ -29,7 +31,6 @@ import {
 
 export const FAKE_PASSWORD = "orbit-velvet-lantern-crisp";
 export const FAKE_SECRET_KEY = "A3-7KQ2PX-9WMD4R-5TNB8C-H6YV3J-2LXF9G"; // gitleaks:allow (sample key from mockup 03, not a secret)
-export const SETUP_COMMAND = "claude mcp add drakos -- drakos mcp";
 const NAME = /^[A-Z][A-Z0-9_]*$/;
 
 const clone = <T>(v: T): T => structuredClone(v);
@@ -441,7 +442,7 @@ export class FakeBackend implements Backend {
 
   async tasks(): Promise<TaskList> {
     return {
-      tasks: this.tasks_.map(({ id, title, destination, by, status, at }) => ({ id, title, destination, by, status, at })),
+      tasks: this.tasks_.map(({ id, title, destination, by, agentName, status, at }) => ({ id, title, destination, by, agentName, status, at })),
       counts: { ...this.taskCounts },
     };
   }
@@ -452,19 +453,29 @@ export class FakeBackend implements Backend {
     return clone(t);
   }
 
-  async decideTask(id: string, decision: "approve" | "deny", alwaysAllow: boolean) {
+  /** The vault's rules: approve needs the card's fingerprint; a capture request can only be cancelled. */
+  async decideTask(id: string, decision: "approve" | "deny", alwaysAllow: boolean, fingerprint: string | null) {
     const t = this.tasks_.find((x) => x.id === id);
-    if (!t || t.status !== "needs-you") return;
+    if (!t || (t.status !== "needs-you" && t.status !== "running")) throw new Error("Not found");
+    if (decision === "approve") {
+      if (t.kind !== "add") throw new Error("Nothing to approve yet");
+      if (fingerprint !== t.fingerprint) throw new Error("This request changed. Check it again");
+    }
+    const from = t.status;
     t.status = decision === "approve" ? "done" : "denied";
-    t.decision = decision === "approve" ? "approved" : "denied";
-    this.taskCounts["needs-you"] -= 1;
+    t.decidedBy = "you";
+    t.resolvedAt = this.now.toISOString();
+    t.fingerprint = null;
+    t.canAlwaysAllow = false;
+    this.taskCounts[from] -= 1;
     this.taskCounts.done += 1;
-    if (decision === "approve" && alwaysAllow && t.approval) {
+    if (decision === "approve" && alwaysAllow && t.site && t.program) {
       this.agents_.alwaysAllowed.unshift({
         id: `aa-${id}`,
-        site: t.approval.site,
-        target: t.approval.project,
+        site: t.site,
+        target: t.project.join(" / "),
         agent: t.agentName,
+        program: t.program,
         since: this.now.toISOString(),
       });
     }
@@ -496,7 +507,7 @@ export class FakeBackend implements Backend {
     this.agents_.alwaysAllowed = this.agents_.alwaysAllowed.filter((a) => a.id !== id);
   }
 
-  async copySetupCommand() {
-    return SETUP_COMMAND;
+  async copySetupCommand(agent: SetupAgent) {
+    return SETUP_COMMANDS[agent];
   }
 }

@@ -53,8 +53,13 @@ test("13 agents", async ({ page, context, browserName }, info) => {
   await expect(page.getByText(/localhost/)).toHaveCount(0);
   await page.mouse.move(0, 0);
   await shot(page, "13-settings-agents", info);
+  await expect(page.getByText("claude.exe").first()).toBeVisible();
   await page.getByRole("button", { name: "Copy setup command" }).click();
+  await page.getByRole("menu", { name: "Setup command" }).getByRole("menuitem", { name: "Codex" }).click();
   await expect(page.getByText("Copied setup command")).toBeVisible();
+  if (browserName === "chromium") {
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("codex mcp add drakos -- drakos mcp");
+  }
 });
 
 test("15 default agent menu", async ({ page }, info) => {

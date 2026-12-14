@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useBackend } from "../../backend/context";
-import type { Actor, TaskList, TaskStatus } from "../../backend/types";
+import type { TaskList, TaskStatus } from "../../backend/types";
 import { Select, Who } from "../../components/Controls";
 import { Icon, type IconName } from "../../components/Icon";
 import { toHash, type ActivityFilter } from "../../lib/routes";
@@ -13,6 +13,7 @@ export const STATUS: Record<TaskStatus, { label: string; icon: IconName; iconCla
   running: { label: "Running", icon: "loader", iconClass: "blue", textClass: "blue" },
   done: { label: "Done", icon: "checkc", iconClass: "ok", textClass: "dim" },
   denied: { label: "Denied", icon: "x", iconClass: "bad", textClass: "dim" },
+  expired: { label: "Expired", icon: "x", iconClass: "faint", textClass: "dim" },
 };
 
 const FILTERS: [ActivityFilter, string][] = [
@@ -22,7 +23,7 @@ const FILTERS: [ActivityFilter, string][] = [
   ["done", "Done"],
 ];
 
-export const filterOf = (s: TaskStatus): ActivityFilter => (s === "denied" ? "done" : s);
+export const filterOf = (s: TaskStatus): ActivityFilter => (s === "denied" || s === "expired" ? "done" : s);
 
 export function ActivitySide({ active, counts }: { active: ActivityFilter; counts: TaskList["counts"] | undefined }) {
   return (
@@ -35,24 +36,24 @@ export function ActivitySide({ active, counts }: { active: ActivityFilter; count
   );
 }
 
-const AGENTS = ["All agents", "Claude", "Codex", "Extension"] as const;
-type AgentFilter = (typeof AGENTS)[number];
+const ALL_AGENTS = "All agents";
 
 export function ActivityPage({ filter }: { filter: ActivityFilter }) {
   const backend = useBackend();
   const { navigate } = useApp();
   const list = useData(() => backend.tasks(), []);
-  const [agent, setAgent] = useState<AgentFilter>("All agents");
+  const [agent, setAgent] = useState<string>(ALL_AGENTS);
   const now = new Date();
+  const agents = [ALL_AGENTS, ...new Set((list?.tasks ?? []).map((t) => t.agentName))];
   const rows = (list?.tasks ?? []).filter(
-    (t) => (filter === "all" || filterOf(t.status) === filter) && (agent === "All agents" || t.by === (agent as Actor)),
+    (t) => (filter === "all" || filterOf(t.status) === filter) && (agent === ALL_AGENTS || t.agentName === agent),
   );
 
   return (
     <Shell crumbs={["Personal", "Activity"]} tab="Activity" side={<ActivitySide active={filter} counts={list?.counts} />}>
       <div className="phead">
         <h1 className="h24 grow">Activity</h1>
-        <Select<AgentFilter> label="Agent" value={agent} options={[...AGENTS]} onChange={setAgent} menuStyle={{ width: 200 }} />
+        <Select<string> label="Agent" value={agent} options={agents} onChange={setAgent} menuStyle={{ width: 200 }} />
       </div>
       <table className="t">
         <thead>
@@ -80,7 +81,7 @@ export function ActivityPage({ filter }: { filter: ActivityFilter }) {
                 </td>
                 <td className="muted l14">{t.destination}</td>
                 <td>
-                  <Who by={t.by} />
+                  <Who by={t.by} name={t.agentName} />
                 </td>
                 <td className={`${s.textClass} l13`}>{s.label}</td>
                 <td className="r dim l13">{formatAge(t.at, now, "short")}</td>

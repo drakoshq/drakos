@@ -71,13 +71,14 @@ export function Dots({ set }: { set: EnvSet }) {
   );
 }
 
-const WHO_ICON: Record<Actor, IconName> = { Claude: "bot", Codex: "bot", You: "user", Extension: "ext" };
+const WHO_ICON: Record<Actor, IconName> = { Claude: "bot", Codex: "bot", You: "user", Extension: "ext", Agent: "bot" };
 
-export function Who({ by, when }: { by: Actor; when?: string }) {
+/** `name`: shown instead of "Agent" for agents other than Claude and Codex. */
+export function Who({ by, when, name }: { by: Actor; when?: string; name?: string }) {
   return (
     <span className="who">
       <Icon name={WHO_ICON[by]} size={14} />
-      {by}
+      {by === "Agent" && name ? name : by}
       {when && (
         <>
           <span className="faint">·</span>

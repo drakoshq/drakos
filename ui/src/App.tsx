@@ -109,6 +109,8 @@ export function App() {
 
   // Quit or close while the only copy of a new Secret Key is in memory.
   useEffect(() => store.onEvent("kit-required", () => vault === "unlocked" && void showPendingKit()), [store, showPendingKit, vault]);
+  // An agent's task arrived: Activity and its count re-read.
+  useEffect(() => store.onEvent("tasks-changed", () => vault === "unlocked" && setVersion((v) => v + 1)), [store, vault]);
 
   // Pointer and key activity keeps the vault open (throttled).
   const lastTouch = useRef(0);

@@ -35,27 +35,31 @@ test("10 activity", async ({ page }, info) => {
   await page.getByRole("tab", { name: /Activity/ }).click();
   await expect(page).toHaveURL(/#\/activity$/);
   await expect(page.getByRole("heading", { name: "Activity" })).toBeVisible();
-  const row = page.getByRole("row", { name: /Stripe test key/ });
+  const row = page.getByRole("row", { name: /STRIPE_SECRET_KEY/ });
   await expect(row.getByText("Needs you")).toBeVisible();
-  await expect(page.getByRole("row", { name: /Resend key/ }).getByText("Running")).toBeVisible();
+  await expect(page.getByRole("row", { name: /RESEND_API_KEY/ }).getByText("Running")).toBeVisible();
+  await expect(page.getByRole("row", { name: /GOOGLE_CLIENT_ID/ }).getByText("Expired")).toBeVisible();
   await row.hover();
   await shot(page, "10-activity", info);
 });
 
 test("activity filters", async ({ page }) => {
   await page.goto("/#/activity/running");
-  await expect(page.getByRole("row", { name: /Resend key/ })).toBeVisible();
-  await expect(page.getByRole("row", { name: /Stripe test key/ })).toHaveCount(0);
+  await expect(page.getByRole("row", { name: /RESEND_API_KEY/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /STRIPE_SECRET_KEY/ })).toHaveCount(0);
   await page.goto("/#/activity/done");
-  await expect(page.getByRole("row", { name: /Supabase service key/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /SUPABASE_SERVICE_KEY/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /GOOGLE_CLIENT_ID/ })).toBeVisible();
 });
 
 test("11 approval", async ({ page }, info) => {
   await page.getByRole("tab", { name: /Activity/ }).click();
-  await page.getByRole("row", { name: /Stripe test key/ }).click();
+  await page.getByRole("row", { name: /STRIPE_SECRET_KEY/ }).click();
   await expect(page).toHaveURL(/#\/task\/t-stripe$/);
-  await expect(page.getByText("Claude says:")).toBeVisible();
-  await expect(page.getByText("Add 2 secrets?")).toBeVisible();
+  await expect(page.getByText("Add 1 secret?")).toBeVisible();
+  // The program is what the OS reported; the agent's name is only its claim.
+  await expect(page.locator(".card").getByText("claude.exe")).toBeVisible();
+  await expect(page.getByTitle("The name the agent gave")).toContainText("Claude Code");
   await page.mouse.move(0, 0);
   await shot(page, "11-agent-approval", info);
   await page.getByRole("button", { name: "Approve" }).click();
@@ -68,22 +72,31 @@ test("deny records denied", async ({ page }) => {
   await page.getByRole("button", { name: "Deny" }).click();
   await expect(page.locator(".card", { hasText: "Denied" })).toBeVisible();
   await page.goto("/#/activity");
-  await expect(page.getByRole("row", { name: /Stripe test key/ }).getByText("Denied")).toBeVisible();
+  await expect(page.getByRole("row", { name: /STRIPE_SECRET_KEY/ }).getByText("Denied")).toBeVisible();
 });
 
 test("always allow adds a rule", async ({ page }) => {
   await page.goto("/#/task/t-stripe");
   await page.getByRole("checkbox", { name: "Always allow stripe.com for harbor" }).click();
   await page.getByRole("button", { name: "Approve" }).click();
-  await expect(page.getByText("Approved")).toBeVisible();
+  await expect(page.locator(".card", { hasText: "Approved" })).toBeVisible();
+});
+
+test("a capture request says what it waits for and can be cancelled", async ({ page }) => {
+  await page.goto("/#/task/t-resend");
+  await expect(page.getByText("Claude says:")).toBeVisible();
+  await expect(page.getByText("Needs the browser extension, not released yet")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancel request" }).click();
+  await expect(page.locator(".card", { hasText: "Denied" })).toBeVisible();
 });
 
 test("agent filter", async ({ page }) => {
   await page.goto("/#/activity");
   await page.getByRole("button", { name: "All agents" }).click();
   await page.getByRole("menuitemradio", { name: "Codex" }).click();
-  await expect(page.getByRole("row", { name: /Rotate Cloudflare token/ })).toBeVisible();
-  await expect(page.getByRole("row", { name: /Stripe test key/ })).toHaveCount(0);
+  await expect(page.getByRole("row", { name: /CLOUDFLARE_API_TOKEN/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /STRIPE_SECRET_KEY/ })).toHaveCount(0);
 });
 
 test("unknown task falls back to activity", async ({ page }) => {

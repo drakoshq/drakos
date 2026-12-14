@@ -103,47 +103,65 @@ export const LOGIN_FOLDERS = [
   { name: "Archive", count: 18 },
 ];
 
-const task = (t: Omit<TaskDetail, "agentName" | "quote" | "steps" | "approval" | "decision"> & Partial<TaskDetail>): TaskDetail => ({
-  agentName: t.by === "Codex" ? "Codex" : t.by === "Extension" ? "Extension" : "Claude Code",
-  quote: "",
-  steps: [],
-  approval: null,
-  decision: t.status === "done" ? "approved" : t.status === "denied" ? "denied" : null,
-  ...t,
-});
+const CLAUDE_EXE = "C:\\Users\\dev\\AppData\\Local\\AnthropicClaude\\claude.exe";
+const CODEX_EXE = "C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.exe";
+
+type TaskSeed = Pick<TaskDetail, "id" | "title" | "destination" | "by" | "status" | "at"> & Partial<TaskDetail>;
+
+const task = (t: TaskSeed): TaskDetail => {
+  const [project, env] = t.destination.split(" / ").reduce<[string[], string]>(
+    ([p], part, i, all) => (i === all.length - 1 ? [p, part] : [[...p, part], ""]),
+    [[], ""],
+  );
+  return {
+    agentName: t.by === "Codex" ? "Codex" : t.by === "Extension" ? "Extension" : "Claude Code",
+    kind: "add",
+    quote: "",
+    names: [t.title.toUpperCase().replace(/[^A-Z0-9]+/g, "_")],
+    replaces: [],
+    project,
+    env: (env.charAt(0).toUpperCase() + env.slice(1)) as TaskDetail["env"],
+    site: null,
+    program: t.by === "Codex" ? CODEX_EXE : t.by === "Claude" ? CLAUDE_EXE : null,
+    resolvedAt: t.status === "needs-you" || t.status === "running" ? null : t.at,
+    decidedBy: t.status === "done" ? "you" : t.status === "denied" ? "you" : t.status === "expired" ? "expiry" : null,
+    canAlwaysAllow: false,
+    fingerprint: null,
+    ...t,
+  };
+};
 
 export const TASKS: TaskDetail[] = [
   task({
     id: "t-stripe",
-    title: "Stripe test key",
+    title: "STRIPE_SECRET_KEY",
     destination: "harbor / development",
     by: "Claude",
     status: "needs-you",
     at: "2026-12-07T11:57:00Z",
-    quote: "Get me a Stripe test key for harbor, development. Publishable one too.",
-    steps: [
-      { state: "done", title: "Request received", sub: "02:38" },
-      { state: "done", title: "Opened dashboard.stripe.com", sub: "Redirected to sign-in" },
-      { state: "waiting", title: "Sign in to Stripe", sub: "Continues automatically after sign-in", action: "Open Stripe" },
-      { state: "todo", title: "Capture keys", sub: "" },
-      { state: "todo", title: "Save", sub: "" },
-    ],
-    approval: {
-      names: ["STRIPE_SECRET_KEY", "STRIPE_PUBLISHABLE_KEY"],
-      to: "harbor / development",
-      from: "dashboard.stripe.com",
-      site: "stripe.com",
-      project: "harbor",
-    },
+    names: ["STRIPE_SECRET_KEY"],
+    site: "stripe.com",
+    canAlwaysAllow: true,
+    fingerprint: "fp-stripe",
   }),
-  task({ id: "t-resend", title: "Resend key", destination: "acme / api", by: "Claude", status: "running", at: "2026-12-07T11:59:20Z" }),
-  task({ id: "t-cloudflare", title: "Rotate Cloudflare token", destination: "ledger / production", by: "Codex", status: "done", at: "2026-12-07T10:00:00Z" }),
-  task({ id: "t-sentry", title: "Sentry DSN", destination: "acme", by: "Extension", status: "done", at: "2026-11-09T12:00:00Z" }),
-  task({ id: "t-google", title: "Google OAuth client", destination: "harbor / production", by: "Claude", status: "done", at: "2026-11-02T12:00:00Z" }),
-  task({ id: "t-supabase", title: "Supabase service key", destination: "orbit / production", by: "Claude", status: "denied", at: "2026-10-26T12:00:00Z" }),
+  task({
+    id: "t-resend",
+    title: "RESEND_API_KEY",
+    destination: "acme / api / development",
+    by: "Claude",
+    status: "running",
+    at: "2026-12-07T11:59:20Z",
+    kind: "request",
+    site: "resend.com",
+    quote: "Get me a Resend key for acme api. Development only.",
+  }),
+  task({ id: "t-cloudflare", title: "CLOUDFLARE_API_TOKEN", destination: "ledger / production", by: "Codex", status: "done", at: "2026-12-07T10:00:00Z", replaces: ["CLOUDFLARE_API_TOKEN"] }),
+  task({ id: "t-sentry", title: "SENTRY_DSN", destination: "acme / production", by: "Claude", status: "done", at: "2026-11-09T12:00:00Z", site: "sentry.io", decidedBy: "rule" }),
+  task({ id: "t-google", title: "GOOGLE_CLIENT_ID", destination: "harbor / production", by: "Claude", status: "expired", at: "2026-11-02T12:00:00Z" }),
+  task({ id: "t-supabase", title: "SUPABASE_SERVICE_KEY", destination: "orbit / production", by: "Claude", status: "denied", at: "2026-10-26T12:00:00Z" }),
 ];
 
-export const TASK_COUNTS = { all: 12, "needs-you": 1, running: 1, done: 10 };
+export const TASK_COUNTS = { all: 6, "needs-you": 1, running: 1, done: 4 };
 
 export const SETTINGS: Settings = {
   passwordChangedAt: "2026-12-07T09:00:00Z",
@@ -159,11 +177,11 @@ export const SETTINGS: Settings = {
 export const AGENTS: AgentsView = {
   mcpReady: true,
   agents: [
-    { id: "claude-code", name: "Claude Code", activeAt: "2026-12-07T11:57:00Z" },
-    { id: "codex", name: "Codex", activeAt: "2026-12-07T10:00:00Z" },
+    { id: "claude-code", name: "Claude Code", program: CLAUDE_EXE, activeAt: "2026-12-07T11:57:00Z" },
+    { id: "codex", name: "Codex", program: CODEX_EXE, activeAt: "2026-12-07T10:00:00Z" },
   ],
   alwaysAllowed: [
-    { id: "aa-stripe", site: "stripe.com", target: "harbor", agent: "Claude Code", since: "2026-12-07T09:00:00Z" },
-    { id: "aa-resend", site: "resend.com", target: "acme / api", agent: "Claude Code", since: "2026-11-02T09:00:00Z" },
+    { id: "aa-stripe", site: "stripe.com", target: "harbor", agent: "Claude Code", program: CLAUDE_EXE, since: "2026-12-07T09:00:00Z" },
+    { id: "aa-resend", site: "resend.com", target: "acme / api", agent: "Claude Code", program: CLAUDE_EXE, since: "2026-11-02T09:00:00Z" },
   ],
 };

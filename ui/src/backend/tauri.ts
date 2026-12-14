@@ -1,10 +1,9 @@
 // The desktop app's backend: every call is an allow-listed Tauri command over
-// the real vault. Logins, agents and activity arrive in later steps, so they're
-// empty here.
+// the real vault. Logins arrive in a later step, so they're empty here.
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { SETUP_COMMAND } from "./fake";
+import { SETUP_COMMANDS } from "../lib/setup";
 import type {
   AgentsView,
   Backend,
@@ -14,6 +13,7 @@ import type {
   LoginsView,
   Saved,
   SearchIndex,
+  SetupAgent,
   SecretDetail,
   SecretsView,
   Profile,
@@ -182,15 +182,17 @@ export class TauriBackend implements Backend {
     throw new Error("Not found");
   }
 
-  async tasks(): Promise<TaskList> {
-    return { tasks: [], counts: { all: 0, "needs-you": 0, running: 0, done: 0 } };
+  tasks() {
+    return call<TaskList>("tasks");
   }
 
-  async task(_id: string): Promise<TaskDetail> {
-    throw new Error("Not found");
+  task(id: string) {
+    return call<TaskDetail>("task", { id });
   }
 
-  async decideTask() {}
+  decideTask(id: string, decision: "approve" | "deny", alwaysAllow: boolean, fingerprint: string | null) {
+    return call<void>("decide_task", { id, decision, alwaysAllow, fingerprint });
+  }
 
   profile() {
     return call<Profile | null>("profile");
@@ -209,13 +211,15 @@ export class TauriBackend implements Backend {
     return call<void>("update_setting", { key, value });
   }
 
-  async agents(): Promise<AgentsView> {
-    return { mcpReady: false, agents: [], alwaysAllowed: [] };
+  agents() {
+    return call<AgentsView>("agents");
   }
 
-  async removeAlwaysAllowed() {}
+  removeAlwaysAllowed(id: string) {
+    return call<void>("remove_rule", { id });
+  }
 
-  async copySetupCommand() {
-    return SETUP_COMMAND;
+  async copySetupCommand(agent: SetupAgent) {
+    return SETUP_COMMANDS[agent];
   }
 }

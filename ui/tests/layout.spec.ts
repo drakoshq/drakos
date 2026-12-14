@@ -8,7 +8,7 @@ const SCREENS: Record<string, string> = {
   "#/secrets/portfolio": "portfolio",
   "#/logins": "Logins",
   "#/activity": "Activity",
-  "#/task/t-stripe": "Stripe test key",
+  "#/task/t-stripe": "STRIPE_SECRET_KEY",
   "#/settings/security": "Security",
   "#/settings/agents": "Agents",
 };

@@ -1,12 +1,15 @@
+import { useState } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useToast } from "../../app/toast";
 import { useAppInfo, useBackend } from "../../backend/context";
-import type { Settings } from "../../backend/types";
-import { Button, IconButton } from "../../components/Button";
+import type { Settings, SetupAgent } from "../../backend/types";
+import { Button } from "../../components/Button";
 import { Select } from "../../components/Controls";
 import { Icon, type IconName } from "../../components/Icon";
+import { Menu } from "../../components/Menu";
 import { Toggle } from "../../components/Toggle";
 import { labels } from "../../lib/platform";
+import { programName } from "../../lib/setup";
 import { toHash, type SettingsPage as Page } from "../../lib/routes";
 import { formatAge, formatDay } from "../../lib/time";
 import { NavItem, Shell, SideHeader } from "../../shell/Shell";
@@ -142,6 +145,38 @@ function Security() {
   );
 }
 
+function SetupCommand() {
+  const backend = useBackend();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const copy = async (agent: SetupAgent) => {
+    try {
+      // The backend gives the command; it's on the clipboard before we say so.
+      await navigator.clipboard.writeText(await backend.copySetupCommand(agent));
+      toast("Copied setup command");
+    } catch {
+      toast("Couldn't copy");
+    }
+  };
+  return (
+    <span style={{ position: "relative", display: "inline-flex", marginLeft: 4 }}>
+      <Button small icon="copy" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        Copy setup command
+      </Button>
+      {open && (
+        <Menu
+          label="Setup command"
+          onClose={() => setOpen(false)}
+          style={{ width: 200 }}
+          items={SETUP_AGENTS.map((a) => ({ label: a, icon: "bot" as const, onSelect: () => void copy(a) }))}
+        />
+      )}
+    </span>
+  );
+}
+
+const SETUP_AGENTS: SetupAgent[] = ["Claude Code", "Codex"];
+
 function Agents() {
   const backend = useBackend();
   const { invalidate } = useApp();
@@ -150,7 +185,7 @@ function Agents() {
   const view = useData(() => backend.agents(), []);
   if (!s || !view) return null;
   const now = new Date();
-  const agentNames = view.agents.map((a) => a.name);
+  const agentNames = [...new Set([...SETUP_AGENTS, ...view.agents.map((a) => a.name)])];
 
   return (
     <>
@@ -162,24 +197,9 @@ function Agents() {
             MCP ready
           </>
         ) : (
-          "MCP not available yet"
+          "MCP not available"
         )}
-        <Button
-          small
-          icon="copy"
-          style={{ marginLeft: 4 }}
-          onClick={async () => {
-            try {
-              // The backend gives the command; it's on the clipboard before we say so.
-              await navigator.clipboard.writeText(await backend.copySetupCommand());
-              toast("Copied setup command");
-            } catch {
-              toast("Couldn't copy");
-            }
-          }}
-        >
-          Copy setup command
-        </Button>
+        <SetupCommand />
       </div>
       <div style={{ marginTop: 16, borderTop: "1px solid var(--line)" }}>
         <SetRow title="Default agent" sub="Runs actions you start from search">
@@ -207,32 +227,30 @@ function Agents() {
       </div>
       <div className="sec-h">
         <span className="l12 dim">Connected</span>
-        <Button small icon="plus" onClick={() => toast("Not in this build")}>
-          Connect agent
-        </Button>
       </div>
+      {view.agents.length === 0 && <div className="l13 dim" style={{ padding: "12px 0" }}>None yet</div>}
       {view.agents.map((a) => (
         <SetRow
           key={a.id}
           title={a.name}
-          sub={`Active ${formatAge(a.activeAt, now, "long")} ago`}
+          sub={`Active ${formatAge(a.activeAt, now, "long")} ago${a.program ? ` · ${programName(a.program)}` : ""}`}
           lead={
-            <span className="tile">
+            <span className="tile" title={a.program ?? undefined}>
               <Icon name="bot" size={14} />
             </span>
           }
         >
-          <Select label={`${a.name} permissions`} value="Ask every time" options={["Ask every time"]} style={{ minWidth: 140 }} menuStyle={{ width: 200 }} />
-          <IconButton small icon="more" label={`${a.name} options`} onClick={() => toast("Not in this build")} />
+          {null}
         </SetRow>
       ))}
       <div className="sec-h">
         <span className="l12 dim">Always allowed</span>
       </div>
+      {view.alwaysAllowed.length === 0 && <div className="l13 dim" style={{ padding: "12px 0" }}>None yet</div>}
       {view.alwaysAllowed.map((r) => {
         const rule = `${r.site} → ${r.target}`;
         return (
-          <SetRow key={r.id} title={rule} sub={`${r.agent} · since ${formatDay(r.since)}`}>
+          <SetRow key={r.id} title={rule} sub={`${r.agent} · ${programName(r.program)} · since ${formatDay(r.since)}`}>
             <Button
               small
               variant="ghost"
@@ -250,7 +268,7 @@ function Agents() {
       <div className="sec-h">
         <span className="l12 dim">Commands</span>
       </div>
-      <SetRow title="Run commands with secrets" sub="Each run needs approval">
+      <SetRow title="Run commands with secrets" sub="Each run needs approval. Not available yet">
         <Toggle label="Run commands with secrets" checked={s.runCommands} onChange={(v) => set("runCommands", v)} />
       </SetRow>
     </>

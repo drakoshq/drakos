@@ -5,7 +5,8 @@ export type EnvName = "Development" | "Staging" | "Production";
 export const ENVS: EnvName[] = ["Development", "Staging", "Production"];
 
 export type VaultState = "none" | "locked" | "unlocked";
-export type Actor = "Claude" | "Codex" | "You" | "Extension";
+/** "Agent": an MCP agent other than Claude Code or Codex. */
+export type Actor = "Claude" | "Codex" | "You" | "Extension" | "Agent";
 export type EnvSet = Record<EnvName, boolean>;
 
 export interface ProjectNode {
@@ -88,30 +89,37 @@ export interface LoginsView {
   folders: { name: string; count: number }[];
 }
 
-export type TaskStatus = "needs-you" | "running" | "done" | "denied";
+export type TaskStatus = "needs-you" | "running" | "done" | "denied" | "expired";
 
 export interface TaskSummary {
   id: string;
   title: string;
   destination: string;
   by: Actor;
+  /** The name the agent gave. Self-reported, not verified. */
+  agentName: string;
   status: TaskStatus;
   at: string;
 }
 
-export interface TaskStep {
-  state: "done" | "waiting" | "todo";
-  title: string;
-  sub: string;
-  action?: string;
-}
-
 export interface TaskDetail extends TaskSummary {
-  agentName: string;
+  /** "add": add_secret, carries one sealed value. "request": request_secret, waits for the extension. */
+  kind: "add" | "request";
+  /** The agent's own words: untrusted, shown for context only. */
   quote: string;
-  steps: TaskStep[];
-  approval: { names: string[]; to: string; from: string; site: string; project: string } | null;
-  decision: "approved" | "denied" | null;
+  names: string[];
+  /** Names that would replace a value (or override an inherited one). */
+  replaces: string[];
+  project: string[];
+  env: EnvName;
+  site: string | null;
+  /** The program the OS says started `drakos mcp` (verified, unlike the name). */
+  program: string | null;
+  resolvedAt: string | null;
+  decidedBy: "you" | "rule" | "expiry" | null;
+  canAlwaysAllow: boolean;
+  /** What the approval card shows; approving needs it back. Null once answered. */
+  fingerprint: string | null;
 }
 
 export interface TaskList {
@@ -139,9 +147,12 @@ export interface Settings {
 
 export interface AgentsView {
   mcpReady: boolean;
-  agents: { id: string; name: string; activeAt: string }[];
-  alwaysAllowed: { id: string; site: string; target: string; agent: string; since: string }[];
+  agents: { id: string; name: string; program: string | null; activeAt: string }[];
+  alwaysAllowed: { id: string; site: string; target: string; agent: string; program: string; since: string }[];
 }
+
+/** Agents with a known setup command. */
+export type SetupAgent = "Claude Code" | "Codex";
 
 export interface SearchIndex {
   secrets: { name: string; path: string[]; set: EnvSet }[];
@@ -216,7 +227,8 @@ export interface Backend {
 
   tasks(): Promise<TaskList>;
   task(id: string): Promise<TaskDetail>;
-  decideTask(id: string, decision: "approve" | "deny", alwaysAllow: boolean): Promise<void>;
+  /** Approving needs the fingerprint the card showed; it rejects ("This request changed…") if the request changed since. */
+  decideTask(id: string, decision: "approve" | "deny", alwaysAllow: boolean, fingerprint: string | null): Promise<void>;
 
   profile(): Promise<Profile | null>;
   /** Saves the whole profile. Rejects with the vault's message when a field is invalid. */
@@ -225,5 +237,5 @@ export interface Backend {
   updateSetting<K extends keyof Settings>(key: K, value: Settings[K]): Promise<void>;
   agents(): Promise<AgentsView>;
   removeAlwaysAllowed(id: string): Promise<void>;
-  copySetupCommand(): Promise<string>;
+  copySetupCommand(agent: SetupAgent): Promise<string>;
 }
