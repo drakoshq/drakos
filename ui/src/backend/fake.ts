@@ -147,7 +147,10 @@ export function normalizeUrl(raw: string): string {
   const auth = end < 0 ? rest : rest.slice(0, end);
   const tail = end < 0 ? "" : rest.slice(end);
   if (/[@[\]]/.test(auth)) throw bad();
-  const [rawHost = "", port] = auth.split(":") as [string, string | undefined];
+  // Everything after the first colon is the port: "443:123" is refused, as in the vault.
+  const colon = auth.indexOf(":");
+  const rawHost = colon < 0 ? auth : auth.slice(0, colon);
+  const port = colon < 0 ? undefined : auth.slice(colon + 1);
   if (port !== undefined && (!/^\d+$/.test(port) || +port < 1 || +port > 65535)) throw bad();
   const host = rawHost.replace(/\.$/, "").toLowerCase();
   if (!host || host.length > 253 || !host.split(".").every((l) => LABEL.test(l))) throw bad();
@@ -167,10 +170,17 @@ function fakeScore(password: string, inputs: string[]): number {
 function checkTotp(key: string): { code: string; period: number } {
   const k = key.trim();
   const link = /^otpauth:\/\/totp\/[^?]*\?(.*)$/i.exec(k);
-  const secret = link ? (new URLSearchParams(link[1]).get("secret") ?? "") : k;
+  const params = link ? new URLSearchParams(link[1]) : null;
+  const secret = params ? (params.get("secret") ?? "") : k;
   const clean = secret.replace(/[\s-]/g, "").toUpperCase().replace(/=+$/, "");
   if (!/^[A-Z2-7]{16,}$/.test(clean)) throw new Error("Use the setup key or an otpauth:// link");
-  return { code: "135790", period: 30 };
+  // A link's digits and period, as the vault keeps them (6 and 30 if absent).
+  const digits = Number(params?.get("digits") ?? 6);
+  const period = Number(params?.get("period") ?? 30);
+  if (![6, 7, 8].includes(digits) || !Number.isInteger(period) || period < 1 || period > 300) {
+    throw new Error("Use the setup key or an otpauth:// link");
+  }
+  return { code: "13579024".slice(0, digits), period };
 }
 
 const CHARSETS = {
@@ -218,6 +228,14 @@ export class FakeBackend implements Backend {
   private kitPending_ = false;
   /** The Kit was saved or the key copied: confirming it is allowed. */
   private keyOut = false;
+  /** The seeded vault's password, or the one a new vault was made with. */
+  private password = FAKE_PASSWORD;
+  /** Values saved in this session, newest first, per `path:name:env`. Fixture
+   *  secrets without one reveal a synthetic example. */
+  private values = new Map<string, string[]>();
+  /** Fixture sidebar counts stand for more demo data than the rows here; a
+   *  project's count moves with the secrets added or removed since. */
+  private readonly baseRows: Record<string, number>;
 
   constructor(opts: { fresh?: boolean; needsSecretKey?: boolean; empty?: boolean; hang?: boolean; now: Date }) {
     this.state = opts.fresh ? "none" : "locked";
@@ -227,6 +245,7 @@ export class FakeBackend implements Backend {
     this.projects_ = opts.empty ? [] : clone(fx.PROJECTS);
     this.profile_ = opts.fresh ? null : { fullName: "Alex Morgan", username: "alex", picture: null };
     if (opts.empty) this.secretsByPath = {};
+    this.baseRows = Object.fromEntries(Object.entries(this.secretsByPath).map(([p, rows]) => [p, rows.length]));
   }
 
   async vaultState() {
@@ -238,7 +257,8 @@ export class FakeBackend implements Backend {
     return this.state === "locked" && this.needsKey;
   }
 
-  async createVault(_password: string) {
+  async createVault(password: string) {
+    this.password = password;
     this.state = "unlocked";
     this.kitPending_ = true;
     this.keyOut = false;
@@ -264,7 +284,7 @@ export class FakeBackend implements Backend {
     } else if (this.needsKey) {
       return { ok: false, error: "bad-secret-key" };
     }
-    if (password !== FAKE_PASSWORD) return { ok: false, error: "wrong-password" };
+    if (password !== this.password) return { ok: false, error: "wrong-password" };
     this.state = "unlocked";
     this.needsKey = false;
     return { ok: true };
@@ -349,8 +369,9 @@ export class FakeBackend implements Backend {
     const siblings = path.length > 1 ? findNode(this.projects_, path.slice(0, -1))!.children : this.projects_;
     siblings.splice(siblings.indexOf(node), 1);
     delete this.secretsByPath[key(path)];
+    // Exactly this project's histories: `acme:` must not take `acme:b`'s.
     for (const id of Object.keys(this.history_)) {
-      if (id.startsWith(`${key(path)}:`)) delete this.history_[id];
+      if (id.slice(0, id.lastIndexOf(":")) === key(path)) delete this.history_[id];
     }
   }
 
@@ -363,7 +384,16 @@ export class FakeBackend implements Backend {
   }
 
   async workspace(): Promise<Workspace> {
-    return { ...fx.WORKSPACE, vaultName: this.vaultName, projects: clone(this.projects_) };
+    // Counts include subfolders' secrets, as in the vault.
+    const counted = (nodes: ProjectNode[], parent: string[]): ProjectNode[] =>
+      nodes.map((n) => {
+        const path = [...parent, n.name];
+        const children = counted(n.children, path);
+        const delta = (this.secretsByPath[key(path)]?.length ?? 0) - (this.baseRows[key(path)] ?? 0);
+        const childDelta = children.reduce((sum, c, i) => sum + c.count - n.children[i]!.count, 0);
+        return { ...n, count: Math.max(0, n.count + delta + childDelta), children };
+      });
+    return { ...fx.WORKSPACE, vaultName: this.vaultName, projects: counted(clone(this.projects_), []) };
   }
 
   async renameVault(name: string) {
@@ -377,7 +407,9 @@ export class FakeBackend implements Backend {
   async secrets(project: string[], _env: EnvName): Promise<SecretsView> {
     const own = this.own(project);
     const parent = project.length > 1 ? project.slice(0, -1) : null;
-    const inherited = parent ? this.own(parent) : [];
+    // A name the child has itself overrides the parent's.
+    const mine = new Set(own.map((s) => s.name));
+    const inherited = parent ? this.own(parent).filter((s) => !mine.has(s.name)) : [];
     const all = [...own, ...inherited];
     const missing = Object.fromEntries(ENVS.map((e) => [e, all.filter((s) => !s.set[e]).length])) as Record<EnvName, number>;
     return {
@@ -390,15 +422,18 @@ export class FakeBackend implements Backend {
 
   async secretDetail(project: string[], name: string): Promise<SecretDetail> {
     const view = await this.secrets(project, "Production");
-    const row = [...view.own, ...view.inherited.secrets].find((s) => s.name === name);
+    const ownRow = view.own.find((s) => s.name === name);
+    const row = ownRow ?? view.inherited.secrets.find((s) => s.name === name);
     if (!row) throw new Error("No such secret");
-    const id = `${key(project)}:${name}`;
+    // An inherited secret's history is its owner's.
+    const owner = ownRow ? project : project.slice(0, -1);
+    const id = `${key(owner)}:${name}`;
     return {
       name,
       path: project,
       set: row.set,
       lastUsedAt: fx.LAST_USED[id] ?? null,
-      history: withVersions(this.history(project, name, row)),
+      history: withVersions(this.history(owner, name, row)),
     };
   }
 
@@ -407,9 +442,17 @@ export class FakeBackend implements Backend {
     return (this.history_[id] ??= [{ kind: "added", by: row.by, envs: ENVS.filter((e) => row.set[e]), at: row.updatedAt }]);
   }
 
-  async setSecret(project: string[], name: string, env: EnvName, _value: string) {
+  /** Record a value written now (newest first), seeding the version before it. */
+  private saveValue(project: string[], name: string, env: EnvName, value: string, hadValue: boolean) {
+    const id = `${key(project)}:${name}:${env}`;
+    const list = this.values.get(id) ?? (hadValue ? [`${name.toLowerCase()}_${env.toLowerCase()}_example`] : []);
+    this.values.set(id, [value, ...list]);
+  }
+
+  async setSecret(project: string[], name: string, env: EnvName, value: string) {
     const row = this.own(project).find((r) => r.name === name);
     if (!row) throw new Error("Not found");
+    this.saveValue(project, name, env, value, row.set[env]);
     const history = this.history(project, name, row);
     const at = this.now.toISOString();
     history.unshift({ kind: row.set[env] ? "edited" : "added", by: "You", envs: [env], at });
@@ -423,8 +466,9 @@ export class FakeBackend implements Backend {
     const i = rows.findIndex((r) => r.name === name);
     if (i < 0) throw new Error("Not found");
     rows.splice(i, 1);
-    // A secret made again later starts its own history.
+    // A secret made again later starts its own history and values.
     delete this.history_[`${key(project)}:${name}`];
+    for (const env of ENVS) this.values.delete(`${key(project)}:${name}:${env}`);
   }
 
   async restoreVersion(project: string[], name: string, env: EnvName, index: number) {
@@ -432,6 +476,13 @@ export class FakeBackend implements Backend {
     if (!row) throw new Error("Not found");
     const count = this.history(project, name, row).filter((h) => h.envs.includes(env)).length;
     if (index < 0 || index >= count) throw new Error("Not found");
+    // Version `index` counts from the oldest; values are kept newest first.
+    const id = `${key(project)}:${name}:${env}`;
+    const list = this.values.get(id);
+    if (list) {
+      const old = list[count - 1 - index] ?? list[list.length - 1]!;
+      this.values.set(id, [old, ...list]);
+    }
     const at = this.now.toISOString();
     this.history(project, name, row).unshift({ kind: "edited", by: "You", envs: [env], at });
     row.by = "You";
@@ -446,8 +497,12 @@ export class FakeBackend implements Backend {
     return preview.entries.length;
   }
 
-  async reveal(_project: string[], name: string, env: EnvName) {
-    return `${name.toLowerCase()}_${env.toLowerCase()}_example`;
+  async reveal(project: string[], name: string, env: EnvName) {
+    // What was saved here (or in the parent, for an inherited secret).
+    const own = this.own(project).some((r) => r.name === name);
+    const owner = own || project.length < 2 ? project : project.slice(0, -1);
+    const saved = this.values.get(`${key(owner)}:${name}:${env}`)?.[0];
+    return saved ?? `${name.toLowerCase()}_${env.toLowerCase()}_example`;
   }
 
   async copySecret(_project: string[], _name: string, _env: EnvName) {
@@ -466,6 +521,16 @@ export class FakeBackend implements Backend {
       const name = (eq < 0 ? s : s.slice(0, eq)).trim();
       if (!NAME.test(name)) return void out.errors.push({ line, message: `Line ${line}: use A–Z, 0–9 and _` });
       if (eq < 0 || !s.slice(eq + 1).trim()) return void out.errors.push({ line, message: `Line ${line} has no value` });
+      // Quotes as in the vault's parser: a quoted value must close, with
+      // nothing but a comment after it.
+      const v = s.slice(eq + 1).trim();
+      const q = v[0];
+      if (q === '"' || q === "'") {
+        const close = v.indexOf(q, 1);
+        if (close < 0) return void out.errors.push({ line, message: `Line ${line}: missing closing quote` });
+        const after = v.slice(close + 1).trim();
+        if (after && !after.startsWith("#")) return void out.errors.push({ line, message: `Line ${line}: text after the closing quote` });
+      }
       if (seen.has(name)) return void out.errors.push({ line, message: `Line ${line} repeats ${name}` });
       seen.add(name);
       out.entries.push({ line, name, status: existing.has(name) ? "replaces" : "new" });
@@ -476,8 +541,9 @@ export class FakeBackend implements Backend {
   async addSecrets(project: string[], env: EnvName, entries: { name: string; value: string }[]) {
     const rows = (this.secretsByPath[key(project)] ??= []);
     const at = this.now.toISOString();
-    for (const { name } of entries) {
+    for (const { name, value } of entries) {
       const found = rows.find((r) => r.name === name);
+      this.saveValue(project, name, env, value, !!found?.set[env]);
       if (found) {
         // Read (or seed) the history before changing the row, then record this write.
         this.history(project, name, found).unshift({ kind: found.set[env] ? "rotated" : "added", by: "You", envs: [env], at });

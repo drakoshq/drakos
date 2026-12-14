@@ -118,3 +118,20 @@ test("search knows titles, websites and usernames only", async () => {
   const s = await f.searchIndex();
   expect(s.logins.find((l) => l.id === "github")).toEqual({ id: "github", title: "GitHub", host: "github.com", username: "devuser" });
 });
+
+test("a port is everything after the first colon, as in the vault", async () => {
+  const f = await fake();
+  await expect(f.createLogin(input({ urls: [{ url: "https://example.com:443:123", rule: "domain" }] }))).rejects.toThrow("Use a web address like github.com");
+  const id = await f.createLogin(input({ urls: [{ url: "https://example.com:8443/x", rule: "domain" }] }));
+  expect((await f.login(id)).urls[0]!.url).toBe("https://example.com:8443/x");
+});
+
+test("an otpauth link keeps its digits and period", async () => {
+  const f = await fake();
+  const id = await f.createLogin(input({ totp: { kind: "set", key: "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=8&period=60" } }));
+  const otp = (await f.login(id)).otp!;
+  expect([otp.code.length, otp.period]).toEqual([8, 60]);
+  const plain = await f.createLogin(input({ totp: { kind: "set", key: "JBSWY3DPEHPK3PXP" } }));
+  const def = (await f.login(plain)).otp!;
+  expect([def.code.length, def.period]).toEqual([6, 30]);
+});

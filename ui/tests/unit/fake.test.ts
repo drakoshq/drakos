@@ -155,3 +155,57 @@ test("a fresh fake has no profile", async () => {
   await f.createVault(FAKE_PASSWORD);
   expect(await f.profile()).toBeNull();
 });
+
+test("a new vault unlocks with the password it was made with", async () => {
+  const f = fake(true);
+  await f.createVault("my own long passphrase 42");
+  await f.lock();
+  expect(await f.unlock(FAKE_PASSWORD)).toEqual({ ok: false, error: "wrong-password" });
+  expect(await f.unlock("my own long passphrase 42")).toEqual({ ok: true });
+});
+
+test("reveal shows the value saved, and a restore brings the old one back", async () => {
+  const f = fake();
+  await f.unlock(FAKE_PASSWORD);
+  await f.addSecrets(["ledger"], "Development", [{ name: "NEW_TOKEN", value: "first" }]);
+  expect(await f.reveal(["ledger"], "NEW_TOKEN", "Development")).toBe("first");
+  await f.setSecret(["ledger"], "NEW_TOKEN", "Development", "second");
+  expect(await f.reveal(["ledger"], "NEW_TOKEN", "Development")).toBe("second");
+  await f.restoreVersion(["ledger"], "NEW_TOKEN", "Development", 0);
+  expect(await f.reveal(["ledger"], "NEW_TOKEN", "Development")).toBe("first");
+});
+
+test("an override hides the parent's row, and inherited details are the owner's", async () => {
+  const f = fake();
+  await f.unlock(FAKE_PASSWORD);
+  await f.setSecret(["acme"], "NEXT_PUBLIC_URL", "Production", "https://example.test");
+  const fromChild = await f.secretDetail(["acme", "api"], "NEXT_PUBLIC_URL");
+  expect(fromChild.history.length).toBe((await f.secretDetail(["acme"], "NEXT_PUBLIC_URL")).history.length);
+  await f.addSecrets(["acme", "api"], "Development", [{ name: "NEXT_PUBLIC_URL", value: "x" }]);
+  const v = await f.secrets(["acme", "api"], "Production");
+  expect(v.inherited.secrets.map((s) => s.name)).not.toContain("NEXT_PUBLIC_URL");
+  expect(v.own.filter((s) => s.name === "NEXT_PUBLIC_URL")).toHaveLength(1);
+});
+
+test("counts follow the secrets, and deleting a project keeps a similarly named one's history", async () => {
+  const f = fake();
+  await f.unlock(FAKE_PASSWORD);
+  await f.createProject(null, "fresh");
+  await f.addSecrets(["fresh"], "Development", [{ name: "ONE", value: "1" }]);
+  const node = (await f.workspace()).projects.find((p) => p.name === "fresh")!;
+  expect(node.count).toBe(1);
+  await f.createProject(null, "fresh:b");
+  await f.addSecrets(["fresh:b"], "Development", [{ name: "KEEP", value: "k" }]);
+  await f.setSecret(["fresh:b"], "KEEP", "Development", "k2");
+  const before = (await f.secretDetail(["fresh:b"], "KEEP")).history.length;
+  await f.deleteProject(["fresh"]);
+  expect((await f.secretDetail(["fresh:b"], "KEEP")).history.length).toBe(before);
+});
+
+test("a paste with an unclosed quote is refused, as in the vault", async () => {
+  const f = fake();
+  await f.unlock(FAKE_PASSWORD);
+  const p = await f.previewEnv('FIRST=ok\nSECOND="unfinished\nTHIRD="done" # note\nFOURTH="x" y', ["ledger"], "Development");
+  expect(p.errors.map((e) => e.message)).toEqual(["Line 2: missing closing quote", "Line 4: text after the closing quote"]);
+  await expect(f.addEnv(["ledger"], "Development", 'FIRST=ok\nSECOND="unfinished')).rejects.toThrow("Fix the lines with errors first");
+});
