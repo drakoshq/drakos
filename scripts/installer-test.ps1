@@ -175,3 +175,7 @@ switch ($Step) {
   }
   default { Fail "unknown step $Step" }
 }
+
+# Every check above exits on failure; a native command's last exit code (such
+# as path status answering 1) must not become the step's.
+exit 0
