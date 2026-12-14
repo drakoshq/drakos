@@ -91,12 +91,43 @@ fn keychain() -> drakos_platform::keychain::OsKeyStore {
 }
 
 /// Apply preferences to the OS side of the app; returns shortcut problems.
-fn apply(app: &AppHandle, prefs: &Prefs) -> BTreeMap<ShortcutId, ShortcutError> {
+/// `Err` only when Keep running is on and the tray icon couldn't be made: the
+/// app would then quit on close, so that setting isn't really on.
+fn apply(
+    app: &AppHandle,
+    prefs: &Prefs,
+) -> Result<BTreeMap<ShortcutId, ShortcutError>, BTreeMap<ShortcutId, ShortcutError>> {
     window::apply_theme(app, prefs);
-    if let Err(e) = system::set_tray(app, prefs.keep_running) {
+    let tray = system::set_tray(app, prefs.keep_running);
+    if let Err(e) = &tray {
         eprintln!("Drakos tray: {e}");
     }
-    system::apply_globals(app, prefs)
+    let errors = system::apply_globals(app, prefs);
+    match tray {
+        Err(_) if prefs.keep_running => Err(errors),
+        _ => Ok(errors),
+    }
+}
+
+/// Put the running app back as `old` (tray, shortcuts, theme, sign-in item).
+/// The message says if the sign-in item couldn't be put back.
+fn restore(app: &AppHandle, state: &PrefsState, old: &Prefs, new: &Prefs, why: &str) -> String {
+    let restored = apply(app, old).unwrap_or_else(|e| e);
+    *state.errors.lock().unwrap_or_else(|e| e.into_inner()) = restored;
+    if old.start_at_login != new.start_at_login
+        && system::sync_autostart(app, old.start_at_login).is_err()
+    {
+        // The OS kept the new setting: remember what's really set, so the
+        // switch shows it and the next save stores it.
+        state
+            .prefs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .start_at_login = new.start_at_login;
+        let now = if new.start_at_login { "on" } else { "off" };
+        return format!("{why}. Start at sign-in is still {now}");
+    }
+    why.to_string()
 }
 
 #[tauri::command]
@@ -124,24 +155,27 @@ fn prefs_set(
         system::sync_autostart(&app, prefs.start_at_login)
             .map_err(|_| "Couldn't change start at sign-in".to_string())?;
     }
-    let mut errors = apply(&app, &prefs);
+    let Ok(mut errors) = apply(&app, &prefs) else {
+        return Err(restore(
+            &app,
+            &state,
+            &old,
+            &prefs,
+            "Couldn't add the tray icon",
+        ));
+    };
     // A changed global shortcut that another app holds: keep the old one working.
     let (prefs, reverted) = system::revert_taken(&old, prefs, &errors);
     if !reverted.is_empty() {
-        errors = apply(&app, &prefs);
+        errors = apply(&app, &prefs).unwrap_or_else(|e| e);
         for id in reverted {
             errors.insert(id, ShortcutError::Taken);
         }
     }
     if prefs::save(&state.path, &prefs).is_err() {
-        // Not saved: put the running app back as it was (tray, shortcuts,
-        // theme, sign-in item), so it matches what's stored.
-        let restored = apply(&app, &old);
-        if old.start_at_login != prefs.start_at_login {
-            let _ = system::sync_autostart(&app, old.start_at_login);
-        }
-        *state.errors.lock().unwrap_or_else(|e| e.into_inner()) = restored;
-        return Err("couldn't save".into());
+        // Not saved: put the running app back as it was, so it matches
+        // what's stored.
+        return Err(restore(&app, &state, &old, &prefs, "Couldn't save"));
     }
     *state.prefs.lock().unwrap_or_else(|e| e.into_inner()) = prefs;
     *state.errors.lock().unwrap_or_else(|e| e.into_inner()) = errors;
@@ -290,13 +324,17 @@ pub fn run() {
             let path = prefs_path(&handle)?;
             let (prefs, first_run) = prefs::load_or_init(&path);
             app.manage(system::GlobalMap::default());
+            let mut prefs = prefs;
             if system::should_enable_autostart(first_run, cfg!(debug_assertions))
                 && prefs.start_at_login
                 && let Err(e) = system::sync_autostart(&handle, true)
             {
+                // Show it as off (what the OS has), so turning it on retries.
                 eprintln!("Drakos start at sign-in: {e}");
+                prefs.start_at_login = false;
+                let _ = prefs::save(&path, &prefs);
             }
-            let errors = apply(&handle, &prefs);
+            let errors = apply(&handle, &prefs).unwrap_or_else(|e| e);
             app.manage(StartState {
                 // Started at sign-in: stay in the tray, but only if the tray
                 // came up; otherwise there'd be no way back to the window.

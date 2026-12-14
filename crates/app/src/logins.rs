@@ -237,10 +237,15 @@ fn open_in_browser(url: &str) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new("open");
     #[cfg(not(any(windows, target_os = "macos")))]
     let mut cmd = std::process::Command::new("xdg-open");
-    // Explorer exits 1 even when it opened the page: only starting counts.
     let mut child = cmd.arg(url).spawn()?;
-    let _ = child.wait();
-    Ok(())
+    let status = child.wait()?;
+    // Explorer exits 1 even when it opened the page: there, only starting
+    // counts. `open` and `xdg-open` report a failure to open by exit status.
+    if cfg!(windows) || status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("couldn't open the browser"))
+    }
 }
 
 #[cfg(test)]

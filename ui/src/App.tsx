@@ -39,6 +39,7 @@ export function App() {
   const [secretKey, setSecretKey] = useState<string | null>(null);
   const [pendingSecret, setPendingSecret] = useState<{ path: string[]; name: string } | null>(null);
   const [pendingAdd, setPendingAdd] = useState<string[] | null>(null);
+  const [searchPending, setSearchPending] = useState(false);
 
   useEffect(() => {
     backend.vaultState().then(setVault);
@@ -87,6 +88,10 @@ export function App() {
   // The tray's Lock item, auto-lock and lock on sleep: the app has already locked.
   const { store } = usePrefs();
   useEffect(() => store.onEvent("lock", () => vault === "unlocked" && void lock()), [store, lock, vault]);
+  // Global Search while locked: the shell isn't there to open it yet. Keep
+  // the request until it is (the shell handles it itself when unlocked).
+  useEffect(() => store.onEvent("open-search", () => vault !== "unlocked" && setSearchPending(true)), [store, vault]);
+
   // The event can be stale: a lock that released the session before emitting,
   // with the user already back in. Apply it only if the app is still locked.
   useEffect(
@@ -175,8 +180,10 @@ export function App() {
         },
         pendingAdd,
         clearPendingAdd: () => setPendingAdd(null),
+        searchPending,
+        clearSearchPending: () => setSearchPending(false),
       },
-    [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd, stillUnlocked, showPendingKit],
+    [route, navigate, lock, version, secretKey, pendingSecret, pendingAdd, searchPending, stillUnlocked, showPendingKit],
   );
 
   // Still asking the app what state the vault is in: the window can already be moved and closed.

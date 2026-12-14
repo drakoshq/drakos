@@ -20,6 +20,9 @@ export interface AppState {
   requestAdd(path: string[]): void;
   pendingAdd: string[] | null;
   clearPendingAdd(): void;
+  /** The global Search shortcut was pressed while locked: open Search once unlocked. */
+  searchPending: boolean;
+  clearSearchPending(): void;
 }
 
 export const AppContext = createContext<AppState | null>(null);

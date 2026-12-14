@@ -28,11 +28,18 @@ export function Shell({ crumbs, tab, side, children, panel }: ShellProps) {
   const [searching, setSearching] = useState(false);
   const mac = labels(useAppInfo().platform).mod === "⌘";
   const { lastProject } = useLastProject();
-  const { lock, navigate, requestAdd } = useApp();
+  const { lock, navigate, requestAdd, searchPending, clearSearchPending } = useApp();
   const { prefs, store } = usePrefs();
   const b = bindings(prefs);
   const keys = useRef({ b, lastProject, lock, navigate, requestAdd });
   keys.current = { b, lastProject, lock, navigate, requestAdd };
+
+  // Global Search was pressed while locked: open it now, once.
+  useEffect(() => {
+    if (!searchPending) return;
+    clearSearchPending();
+    setSearching(true);
+  }, [searchPending, clearSearchPending]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

@@ -70,24 +70,32 @@ pub fn register_all(
 }
 
 /// A changed global shortcut the OS refused goes back to its previous combo,
-/// so the working one keeps working. Returns the fixed prefs and what was put back.
+/// so the working one keeps working. The other changed globals go back with
+/// it: the old set worked together, and half of a swap could leave two
+/// shortcuts on one combo. Returns the fixed prefs and what was put back.
 pub fn revert_taken(
     old: &Prefs,
     mut new: Prefs,
     errors: &BTreeMap<ShortcutId, ShortcutError>,
 ) -> (Prefs, Vec<ShortcutId>) {
-    let mut reverted = Vec::new();
-    for (id, _) in GLOBALS {
-        let changed = old.shortcuts.get(&id) != new.shortcuts.get(&id);
-        if changed && errors.get(&id) == Some(&ShortcutError::Taken) {
-            match old.shortcuts.get(&id) {
-                Some(c) => new.shortcuts.insert(id, c.clone()),
-                None => new.shortcuts.remove(&id),
-            };
-            reverted.push(id);
-        }
+    let changed: Vec<ShortcutId> = GLOBALS
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| old.shortcuts.get(id) != new.shortcuts.get(id))
+        .collect();
+    let refused = changed
+        .iter()
+        .any(|id| errors.get(id) == Some(&ShortcutError::Taken));
+    if !refused {
+        return (new, Vec::new());
     }
-    (new, reverted)
+    for id in &changed {
+        match old.shortcuts.get(id) {
+            Some(c) => new.shortcuts.insert(*id, c.clone()),
+            None => new.shortcuts.remove(id),
+        };
+    }
+    (new, changed)
 }
 
 /// Which registered shortcut does what.
@@ -277,6 +285,23 @@ mod tests {
         assert!(!fixed.shortcuts.contains_key(&ShortcutId::GlobalSearch));
         assert_eq!(fixed.contrast, 120, "other changes stay");
         assert_eq!(reverted, vec![ShortcutId::GlobalSearch]);
+    }
+
+    /// Reset all, where one default is taken by another app: the swap that
+    /// worked comes back whole, never Search and Open Drakos on one combo.
+    #[test]
+    fn a_refused_reset_puts_every_changed_global_back() {
+        let mut old = Prefs::default();
+        old.shortcuts
+            .insert(ShortcutId::GlobalSearch, Some("Mod+Shift+J".into()));
+        old.shortcuts
+            .insert(ShortcutId::OpenDrakos, Some("Mod+Shift+K".into()));
+        let errors = BTreeMap::from([(ShortcutId::OpenDrakos, ShortcutError::Taken)]);
+        let (fixed, reverted) = revert_taken(&old, Prefs::default(), &errors);
+        assert_eq!(fixed.shortcuts, old.shortcuts);
+        assert_eq!(reverted.len(), 2);
+        let combos: Vec<String> = wanted(&fixed).into_iter().map(|(_, c)| c).collect();
+        assert_ne!(combos[0], combos[1]);
     }
 
     #[test]
