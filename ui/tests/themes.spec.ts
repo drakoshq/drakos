@@ -131,3 +131,29 @@ test("limit of 20", async ({ page }) => {
   }
   await expect(page.getByRole("button", { name: "Duplicate Jade" })).toBeDisabled();
 });
+
+test("a failed theme add isn't saved along with the next one", async ({ page }) => {
+  await openAppearance(page);
+  // The first save is slow and then refused; later saves go through.
+  await page.evaluate(() => {
+    const store = (window as unknown as { __drakosPrefs: { set(p: unknown): Promise<unknown> } }).__drakosPrefs;
+    const real = store.set.bind(store);
+    let calls = 0;
+    store.set = async (p) => {
+      calls += 1;
+      if (calls > 1) return real(p);
+      await new Promise((r) => setTimeout(r, 300));
+      throw new Error("refused");
+    };
+  });
+  await page.getByTestId("theme-file").setInputFiles(file('{"drakosTheme":1,"name":"Moss","accent":"#3f8f4a","tint":40}'));
+  await expect(page.getByRole("radio", { name: "Moss" })).toBeVisible();
+  await page.getByTestId("theme-file").setInputFiles(file('{"drakosTheme":1,"name":"Fern","accent":"#3f6f8a","tint":30}'));
+  await expect(page.getByText("Couldn't save")).toBeVisible();
+  await expect(page.getByRole("radio", { name: "Fern" })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "Moss" })).toHaveCount(0);
+  const saved = await page.evaluate(
+    () => (window as unknown as { __drakosPrefs: { prefs: { customThemes: { name: string }[] } } }).__drakosPrefs.prefs.customThemes.map((t) => t.name),
+  );
+  expect(saved).toEqual(["Fern"]);
+});
