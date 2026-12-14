@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rename-login-folder"
+description = "Enables the rename_login_folder command without any pre-configured scope."
+commands.allow = ["rename_login_folder"]
+
+[[permission]]
+identifier = "deny-rename-login-folder"
+description = "Denies the rename_login_folder command without any pre-configured scope."
+commands.deny = ["rename_login_folder"]

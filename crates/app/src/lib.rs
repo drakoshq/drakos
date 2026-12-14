@@ -4,6 +4,7 @@
 mod agents;
 mod ipc_handler;
 mod kit;
+mod logins;
 mod prefs;
 mod system;
 mod vault;
@@ -247,7 +248,22 @@ pub fn run() {
             vault::set_secret,
             vault::delete_secret,
             vault::restore_version,
-            vault::search_index,
+            logins::search_index,
+            logins::logins,
+            logins::login_detail,
+            logins::login_reveal,
+            logins::login_otp,
+            logins::copy_login,
+            logins::create_login,
+            logins::update_login,
+            logins::delete_login,
+            logins::set_login_favorite,
+            logins::restore_login_password,
+            logins::open_login_url,
+            logins::generate_password,
+            logins::create_login_folder,
+            logins::rename_login_folder,
+            logins::delete_login_folder,
             vault::settings,
             vault::update_setting,
             vault::save_emergency_kit,

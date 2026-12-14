@@ -1,7 +1,7 @@
 // Lucide icons only. Each name maps to one meaning across the app.
 import {
   Bot, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, Circle, CircleAlert, CircleCheck, Copy,
-  CornerDownRight, Download, Ellipsis, ExternalLink, Eye, EyeOff, FileText, Fingerprint, Folder, Hand, KeyRound,
+  CornerDownRight, Dices, Download, Ellipsis, ExternalLink, Eye, EyeOff, FileText, Fingerprint, Folder, Hand, KeyRound,
   Keyboard, LoaderCircle, Lock, Monitor, Moon, Paintbrush, PenLine, Plus, Puzzle, RotateCcw, RotateCw, Search, Settings, Star, Sun, Trash2, Upload, User, X,
   type LucideIcon,
 } from "lucide-react";
@@ -12,7 +12,7 @@ const ICONS = {
   more: Ellipsis, x: X, check: Check, checkc: CircleCheck, circle: Circle, alert: CircleAlert, loader: LoaderCircle,
   hand: Hand, file: FileText, finger: Fingerprint, download: Download, openext: ExternalLink, keyboard: Keyboard,
   monitor: Monitor, settings: Settings, star: Star, inherit: CornerDownRight, reload: RotateCw, pen: PenLine,
-  sun: Sun, moon: Moon, brush: Paintbrush, upload: Upload, reset: RotateCcw, trash: Trash2,
+  sun: Sun, moon: Moon, brush: Paintbrush, upload: Upload, reset: RotateCcw, trash: Trash2, dice: Dices,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof ICONS;

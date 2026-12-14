@@ -1,5 +1,5 @@
 // The desktop app's backend: every call is an allow-listed Tauri command over
-// the real vault. Logins arrive in a later step, so they're empty here.
+// the real vault.
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -10,7 +10,11 @@ import type {
   EnvName,
   EnvPreview,
   LoginDetail,
+  LoginField,
+  LoginInput,
+  LoginOtp,
   LoginsView,
+  PasswordOptions,
   Saved,
   SearchIndex,
   SetupAgent,
@@ -170,16 +174,68 @@ export class TauriBackend implements Backend {
     return call<void>("restore_version", { project, name, env, index });
   }
 
-  async searchIndex(): Promise<SearchIndex> {
-    return { secrets: await call<SearchIndex["secrets"]>("search_index"), logins: [] };
+  searchIndex() {
+    return call<SearchIndex>("search_index");
   }
 
-  async logins(): Promise<LoginsView> {
-    return { logins: [], counts: { all: 0, favorites: 0, weak: 0 }, folders: [] };
+  logins() {
+    return call<LoginsView>("logins");
   }
 
-  async login(_id: string): Promise<LoginDetail> {
-    throw new Error("Not found");
+  login(id: string) {
+    return call<LoginDetail>("login_detail", { id });
+  }
+
+  revealLogin(id: string) {
+    return call<string>("login_reveal", { id });
+  }
+
+  loginOtp(id: string) {
+    return call<LoginOtp>("login_otp", { id });
+  }
+
+  copyLogin(id: string, field: LoginField) {
+    return call<{ clearsInSeconds: number }>("copy_login", { id, field });
+  }
+
+  createLogin(login: LoginInput) {
+    return call<string>("create_login", { login });
+  }
+
+  updateLogin(id: string, login: LoginInput) {
+    return call<void>("update_login", { id, login });
+  }
+
+  deleteLogin(id: string) {
+    return call<void>("delete_login", { id });
+  }
+
+  setLoginFavorite(id: string, favorite: boolean) {
+    return call<void>("set_login_favorite", { id, favorite });
+  }
+
+  restoreLoginPassword(id: string, index: number) {
+    return call<void>("restore_login_password", { id, index });
+  }
+
+  openLoginUrl(id: string, index: number) {
+    return call<void>("open_login_url", { id, index });
+  }
+
+  generatePassword(options: PasswordOptions) {
+    return call<string>("generate_password", { options });
+  }
+
+  createLoginFolder(name: string) {
+    return call<void>("create_login_folder", { name });
+  }
+
+  renameLoginFolder(name: string, to: string) {
+    return call<void>("rename_login_folder", { name, to });
+  }
+
+  deleteLoginFolder(name: string) {
+    return call<void>("delete_login_folder", { name });
   }
 
   tasks() {

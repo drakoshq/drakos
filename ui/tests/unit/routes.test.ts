@@ -8,6 +8,10 @@ test.each([
   ["#/secrets/acme/api", { name: "secrets", project: ["acme", "api"] }],
   ["#/logins", { name: "logins" }],
   ["#/logins/github", { name: "logins", loginId: "github" }],
+  ["#/logins/favorites", { name: "logins", filter: { kind: "favorites" } }],
+  ["#/logins/weak/oldforum", { name: "logins", filter: { kind: "weak" }, loginId: "oldforum" }],
+  ["#/logins/folder/Work", { name: "logins", filter: { kind: "folder", name: "Work" } }],
+  ["#/logins/folder/My%20stuff/github", { name: "logins", filter: { kind: "folder", name: "My stuff" }, loginId: "github" }],
   ["#/activity", { name: "activity", filter: "all" }],
   ["#/activity/needs-you", { name: "activity", filter: "needs-you" }],
   ["#/task/t-stripe", { name: "task", taskId: "t-stripe" }],
@@ -22,7 +26,7 @@ test.each([
 });
 
 test("unknown routes are null", () => {
-  for (const h of ["", "#/", "#/nope", "#/settings/extension", "#/activity/bogus", "#/secrets", "#/task"]) {
+  for (const h of ["", "#/", "#/nope", "#/settings/extension", "#/activity/bogus", "#/secrets", "#/task", "#/logins/folder", "#/logins/a/b", "#/logins/weak/a/b"]) {
     expect(parseRoute(h)).toBeNull();
   }
 });

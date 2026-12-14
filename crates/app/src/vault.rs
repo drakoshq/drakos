@@ -11,8 +11,8 @@ use drakos_core::crypto::{self, KdfParams, SecretKey};
 use drakos_core::ipc::VaultState;
 use drakos_core::vault::tasks::{AgentView, RuleView, TaskDetail, TaskList};
 use drakos_core::vault::{
-    Actor, Env, EnvPreview, Header, ModelError, Profile, ProjectNode, SearchSecret, SecretDetail,
-    SecretsView, Settings, Store, Vault, VaultError,
+    Actor, Env, EnvPreview, Header, ModelError, Profile, ProjectNode, SecretDetail, SecretsView,
+    Settings, Store, Vault, VaultError,
 };
 use drakos_platform::clipboard::Clipboard;
 use drakos_platform::keychain::KeyStore;
@@ -109,10 +109,17 @@ fn inbox_account(vault_id: &[u8; 16]) -> String {
 }
 
 pub fn score_password(password: &str) -> u8 {
+    score_with(password, &[])
+}
+
+/// The strength score with words the password shouldn't lean on (a login's
+/// title, username and website): a password built from them scores lower.
+pub fn score_with(password: &str, inputs: &[&str]) -> u8 {
     if password.is_empty() {
         return 0;
     }
-    zxcvbn::zxcvbn(password, &[]).score().into()
+    let inputs: Vec<&str> = inputs.iter().copied().filter(|i| !i.is_empty()).collect();
+    zxcvbn::zxcvbn(password, &inputs).score().into()
 }
 
 pub struct VaultSession {
@@ -481,7 +488,7 @@ pub struct ClipState(pub Clipboard);
 
 type Res<T> = Result<T, String>;
 
-fn with<T>(
+pub(crate) fn with<T>(
     state: &SessionState,
     f: impl FnOnce(&mut VaultSession) -> Result<T, SessionError>,
 ) -> Res<T> {
@@ -827,7 +834,7 @@ pub fn reveal(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Copied {
-    clears_in_seconds: u32,
+    pub(crate) clears_in_seconds: u32,
 }
 
 #[tauri::command(async)]
@@ -955,11 +962,6 @@ pub fn restore_version(
     with(&state, |s| {
         Ok(s.vault_mut()?.restore(&project, &name, env, index)?)
     })
-}
-
-#[tauri::command(async)]
-pub fn search_index(state: State<'_, SessionState>) -> Res<Vec<SearchSecret>> {
-    with(&state, |s| Ok(s.vault()?.search_index()))
 }
 
 // ---- Agents: Activity and Settings -> Agents -------------------------------
