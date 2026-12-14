@@ -232,6 +232,20 @@ test("the app locking clears a revealed value and an open dialog", async ({ page
 
 type Emit = { __drakosPrefs: { emit(name: string): void } };
 
+test("a failed Kit lookup keeps the unlock screen instead of opening the vault", async ({ page }) => {
+  await page.clock.setFixedTime(FAKE_NOW);
+  await page.goto("/#/unlock");
+  await page.evaluate(() => {
+    const b = (window as unknown as { __drakosBackend: { kitKey(): Promise<string | null> } }).__drakosBackend;
+    b.kitKey = () => Promise.reject(new Error("Couldn't read the vault"));
+  });
+  await page.getByLabel("Master password").fill(FAKE_PASSWORD);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect(page.getByText("Couldn't read the vault")).toBeVisible();
+  await expect(page.getByLabel("Master password")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add" })).toHaveCount(0);
+});
+
 test("a pending Emergency Kit comes back after a lock and unlock", async ({ page }) => {
   await page.goto("/?fresh=1");
   await page.getByLabel("Password", { exact: true }).fill(FAKE_PASSWORD);

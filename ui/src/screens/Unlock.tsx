@@ -59,7 +59,9 @@ export function Unlock() {
     } finally {
       setBusy(false);
     }
-    if (result.ok) return unlocked();
+    if (result.ok) {
+      return unlocked().catch((err) => setError(err instanceof Error ? err.message : "Couldn't open the vault. Try again"));
+    }
     if (result.error === "bad-secret-key") {
       setNeedsKey(true);
       setKeyError("Wrong Secret Key");
