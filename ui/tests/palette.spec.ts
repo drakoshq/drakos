@@ -72,3 +72,23 @@ test("global Search pressed while locked opens Search after unlock", async ({ pa
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
 });
+
+test("at the smallest window every result can be reached", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await unlock(page);
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Search" });
+  await page.keyboard.type("e");
+  const options = palette.getByRole("option");
+  await expect(options.nth(7)).toBeAttached();
+  const count = await options.count();
+  const box = (await palette.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(640);
+  for (let i = 1; i < count; i++) await page.keyboard.press("ArrowDown");
+  const last = options.nth(count - 1);
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await expect(last).toBeInViewport({ ratio: 1 });
+  const list = (await palette.getByRole("listbox").boundingBox())!;
+  const row = (await last.boundingBox())!;
+  expect(row.y + row.height).toBeLessThanOrEqual(list.y + list.height + 1);
+});

@@ -71,6 +71,11 @@ export function CommandPalette({ path, onClose }: { path: string[]; onClose(): v
     }
   }
 
+  // Arrow keys can move past the visible rows: keep the active one in view.
+  useEffect(() => {
+    document.getElementById(`opt-${active}`)?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+
   function onKey(e: React.KeyboardEvent) {
     // The search field is the palette's only stop: Tab stays in it.
     if (e.key === "Tab") {
@@ -114,7 +119,7 @@ export function CommandPalette({ path, onClose }: { path: string[]; onClose(): v
           />
           <Kbd>Esc</Kbd>
         </div>
-        <div style={{ padding: 8 }} id="palette-list" role="listbox" aria-label="Results">
+        <div className="plist" style={{ padding: 8 }} id="palette-list" role="listbox" aria-label="Results">
           {groups.map(([title, kind], gi) => {
             const items = rows.filter((r) => r.kind === kind);
             if (!items.length) return null;
