@@ -14,6 +14,18 @@ impl Handler for StatusHandler {
                 app_version: "test".into(),
                 vault: VaultState::None,
             },
+            // An answer bigger than one frame (thousands of long names).
+            Request::ListSecretNames { project, .. } if project == "huge" => {
+                Response::SecretNames {
+                    names: (0..2000)
+                        .map(|i| drakos_core::ipc::NameInfo {
+                            name: format!("NAME_{i:04}_{}", "X".repeat(100)),
+                            set: true,
+                            inherited: false,
+                        })
+                        .collect(),
+                }
+            }
             Request::Hello { .. } => unreachable!("hello is handled by the transport"),
             _ => Response::Error {
                 code: drakos_core::ipc::ErrorCode::BadRequest,

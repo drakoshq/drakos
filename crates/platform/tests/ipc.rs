@@ -33,6 +33,32 @@ async fn status_round_trip() {
     );
 }
 
+/// An answer too big for one frame is a typed error, and the connection
+/// stays open for the next request.
+#[tokio::test]
+async fn an_answer_too_large_for_a_frame_is_an_error_not_a_hang_up() {
+    let endpoint = start("too_large_answer").await;
+    let mut client = connect(&endpoint, ClientKind::Mcp).await.unwrap();
+    let resp = client
+        .request(Request::ListSecretNames {
+            agent: "t".into(),
+            project: "huge".into(),
+            env: "development".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        resp,
+        Response::Error {
+            code: ErrorCode::TooLarge
+        }
+    );
+    assert!(matches!(
+        client.request(Request::Status {}).await.unwrap(),
+        Response::Status { .. }
+    ));
+}
+
 #[tokio::test]
 async fn not_running_is_reported() {
     let endpoint = Endpoint::for_test("not_running_is_reported").unwrap();

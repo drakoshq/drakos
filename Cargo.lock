@@ -1256,6 +1256,7 @@ dependencies = [
  "drakos-core",
  "getrandom 0.4.3",
  "keyring",
+ "libc",
  "rustix",
  "serde",
  "sha2",

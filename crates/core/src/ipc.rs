@@ -190,6 +190,8 @@ pub enum ErrorCode {
     TooManyPending,
     RunOff,
     RunUnavailable,
+    /// The answer doesn't fit in one frame.
+    TooLarge,
     Failed,
 }
 
@@ -218,6 +220,7 @@ impl ErrorCode {
             ErrorCode::TooManyPending => "Too many requests are waiting for approval",
             ErrorCode::RunOff => "Run commands is off in Drakos",
             ErrorCode::RunUnavailable => "Running commands isn't available yet",
+            ErrorCode::TooLarge => "The answer is too large to send. Ask about a smaller project",
             ErrorCode::Failed => "Drakos couldn't do that",
         }
     }

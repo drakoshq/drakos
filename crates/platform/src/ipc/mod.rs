@@ -309,7 +309,15 @@ where
             _ => return,
         };
         let resp = handler.handle(&peer, req);
-        if write_frame(&mut stream, &resp).await.is_err() {
+        // An answer too big for one frame is an error the client can read,
+        // not a dropped connection.
+        let bytes = encode(&resp).or_else(|_| {
+            encode(&Response::Error {
+                code: ErrorCode::TooLarge,
+            })
+        });
+        let Ok(bytes) = bytes else { return };
+        if stream.write_all(&bytes).await.is_err() || stream.flush().await.is_err() {
             return;
         }
     }
