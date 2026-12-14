@@ -7,25 +7,50 @@
 //! The Windows side reads and writes the value whole, of any length, and
 //! keeps its registry type, so variables stay unexpanded.
 
-/// Whether a PATH entry names `dir`: case-insensitive, ignoring trailing
-/// backslashes. An entry written with variables counts when it expands to
-/// `dir`. Empty entries never match.
+/// Whether a PATH entry names `dir`: case-insensitive, ignoring quotes and
+/// trailing backslashes. An entry written with variables counts when it
+/// expands to `dir`. Empty entries never match.
 fn names_dir(entry: &str, dir: &str, expand: &dyn Fn(&str) -> String) -> bool {
-    let norm = |s: &str| s.trim_end_matches('\\').to_lowercase();
+    // Windows drops the quotes in an entry (`"C:\Program Files\x"`).
+    let norm = |s: &str| s.replace('"', "").trim_end_matches('\\').to_lowercase();
     let dir = norm(dir);
-    let same = |e: &str| !e.is_empty() && norm(e) == dir;
+    let same = |e: &str| !norm(e).is_empty() && norm(e) == dir;
     same(entry) || (entry.contains('%') && same(&expand(entry)))
+}
+
+/// The entries of `path`, split at `;` outside quotes, as written.
+fn entries(path: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (i, c) in path.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                out.push(&path[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&path[start..]);
+    out
+}
+
+/// A folder that can be written as one PATH entry: no `;` (it would split
+/// into two) and no `"`.
+pub fn is_valid_entry(dir: &str) -> bool {
+    !dir.trim_end_matches('\\').is_empty() && !dir.contains([';', '"'])
 }
 
 /// Whether `dir` is one of the entries of `path`.
 pub fn contains(path: &str, dir: &str, expand: &dyn Fn(&str) -> String) -> bool {
-    path.split(';').any(|e| names_dir(e, dir, expand))
+    entries(path).iter().any(|e| names_dir(e, dir, expand))
 }
 
 /// `path` with `dir` added at the end, or `None` when it's already there (or
-/// `dir` is empty). Everything before it is kept exactly.
+/// `dir` can't be one entry). Everything before it is kept exactly.
 pub fn with_dir(path: &str, dir: &str, expand: &dyn Fn(&str) -> String) -> Option<String> {
-    if dir.trim_end_matches('\\').is_empty() || contains(path, dir, expand) {
+    if !is_valid_entry(dir) || contains(path, dir, expand) {
         return None;
     }
     let sep = if path.is_empty() || path.ends_with(';') {
@@ -42,8 +67,8 @@ pub fn without_dir(path: &str, dir: &str, expand: &dyn Fn(&str) -> String) -> Op
     if !contains(path, dir, expand) {
         return None;
     }
-    let kept: Vec<&str> = path
-        .split(';')
+    let kept: Vec<&str> = entries(path)
+        .into_iter()
         .filter(|e| !names_dir(e, dir, expand))
         .collect();
     Some(kept.join(";"))
@@ -74,6 +99,9 @@ mod windows {
 
     /// Add `dir` to the user PATH. `Ok(false)`: it was already there.
     pub fn add(dir: &str) -> io::Result<bool> {
+        if !super::is_valid_entry(dir) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
         change(ENVIRONMENT, |path| super::with_dir(path, dir, &expand))
     }
 
@@ -89,9 +117,48 @@ mod windows {
         Ok(super::contains(&path, dir, &expand))
     }
 
+    /// Held while PATH is read, changed and written, so two Drakos processes
+    /// (installer, `drakos path`) can't each write over the other's change.
+    struct PathLock(windows_sys::Win32::Foundation::HANDLE);
+
+    impl PathLock {
+        fn acquire() -> io::Result<PathLock> {
+            use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
+            use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+            let name = wide(r"Local\dev.drakos.desktop.user-path");
+            // SAFETY: `name` is NUL-terminated; default security, not owned yet.
+            let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: a valid mutex handle; 30 s is far longer than an edit.
+            match unsafe { WaitForSingleObject(handle, 30_000) } {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(PathLock(handle)),
+                _ => {
+                    // SAFETY: the handle came from CreateMutexW above.
+                    unsafe { CloseHandle(handle) };
+                    Err(io::Error::from(io::ErrorKind::TimedOut))
+                }
+            }
+        }
+    }
+
+    impl Drop for PathLock {
+        fn drop(&mut self) {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Threading::ReleaseMutex;
+            // SAFETY: this thread owns the mutex; the handle is closed once.
+            unsafe {
+                ReleaseMutex(self.0);
+                CloseHandle(self.0);
+            }
+        }
+    }
+
     /// Apply `f` to the PATH value under `HKCU\<subkey>`, keeping its type,
     /// and tell running programs the environment changed.
     pub(super) fn change(subkey: &str, f: impl FnOnce(&str) -> Option<String>) -> io::Result<bool> {
+        let _lock = PathLock::acquire()?;
         // A missing value is an empty PATH; Windows creates it as REG_EXPAND_SZ.
         let (path, kind) = read(subkey)?.unwrap_or((String::new(), REG_EXPAND_SZ));
         let Some(new) = f(&path) else {
@@ -359,6 +426,27 @@ mod tests {
     }
 
     #[test]
+    fn quoted_entries_match_and_keep_their_text() {
+        let path = r#"C:\a;"C:\Program Files\Drakos\bin";"C:\x;y""#;
+        let dir = r"C:\Program Files\Drakos\bin";
+        assert!(contains(path, dir, &none));
+        assert_eq!(with_dir(path, dir, &none), None, "no duplicate");
+        assert_eq!(
+            without_dir(path, dir, &none).unwrap(),
+            r#"C:\a;"C:\x;y""#,
+            "a quoted entry with a ; is one entry, kept as written"
+        );
+    }
+
+    #[test]
+    fn a_folder_with_a_semicolon_or_quote_isnt_added() {
+        assert!(!is_valid_entry(r"C:\tools;extra\bin"));
+        assert!(!is_valid_entry(r#"C:\"x""#));
+        assert_eq!(with_dir(r"C:\a", r"C:\tools;extra\bin", &none), None);
+        assert!(is_valid_entry(r"C:\Program Files\Drakos\bin"));
+    }
+
+    #[test]
     fn long_values_are_kept_whole() {
         let entries: Vec<String> = (0..300).map(|i| format!(r"C:\tools\t{i:04}")).collect();
         let path = entries.join(";");
@@ -444,6 +532,29 @@ mod tests {
                 read(&key.0).unwrap().unwrap(),
                 (DIR.to_string(), REG_EXPAND_SZ)
             );
+        }
+
+        /// Overlapping edits (two installers, or `drakos path` twice) both land.
+        #[test]
+        fn concurrent_edits_dont_lose_each_other() {
+            let key = Scratch::new("race");
+            write(&key.0, r"C:\a", REG_EXPAND_SZ).unwrap();
+            let threads: Vec<_> = (0..8)
+                .map(|i| {
+                    let k = key.0.clone();
+                    std::thread::spawn(move || {
+                        let dir = format!(r"C:\race\t{i}");
+                        change(&k, |p| super::with_dir(p, &dir, &expand)).unwrap()
+                    })
+                })
+                .collect();
+            for t in threads {
+                assert!(t.join().unwrap());
+            }
+            let value = read(&key.0).unwrap().unwrap().0;
+            for i in 0..8 {
+                assert!(value.contains(&format!(r"C:\race\t{i}")), "{value}");
+            }
         }
 
         #[test]

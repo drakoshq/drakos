@@ -32,6 +32,10 @@ pub fn run(action: Action, dir: &Path) -> (String, i32) {
     let Some(dir) = dir.to_str() else {
         return ("Couldn't read the folder's name.".to_string(), 2);
     };
+    // A ; would split it into two PATH entries.
+    if !drakos_platform::user_path::is_valid_entry(dir) {
+        return ("The folder's name can't contain ; or \".".to_string(), 2);
+    }
     platform(action, dir)
 }
 
