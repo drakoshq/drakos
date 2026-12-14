@@ -6,7 +6,7 @@
 //! (self-reported, shown as such) and the program the OS says started
 //! `drakos mcp` (`Peer::program`). Rules and rate limits key on both.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +14,7 @@ use drakos_core::agent::{self, EXPIRY_SECS, InputError};
 use drakos_core::ipc::{
     ClientKind, ErrorCode, NameInfo, ProjectInfo, Request, Response, SecretText, TaskState,
 };
-use drakos_core::vault::tasks::{self, Submission, TaskKind, TaskStatus};
+use drakos_core::vault::tasks::{self, Submission, TaskKind};
 use drakos_core::vault::{Env, ModelError, RowId, Store, VaultError};
 use drakos_platform::ipc::Peer;
 use sha2::{Digest, Sha256};
@@ -371,21 +371,28 @@ impl AgentDesk {
         {
             return status_of(s, &id, now);
         }
-        // Caps on waiting tasks: per agent here, in all from the inbox itself.
+        // Caps on waiting tasks, from the inbox itself (expired entries don't
+        // count). Per agent: the tasks this run knows it made, plus any
+        // waiting task it can't attribute (made before a restart), which
+        // could be this agent's.
         {
+            let live: Vec<RowId> = Store::open(s.path())
+                .and_then(|st| st.inbox_list())
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|r| now < r.created.saturating_add(EXPIRY_SECS))
+                        .map(|r| r.id)
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-            let mine = pending.entry(key.clone()).or_default();
-            let store = Store::open(s.path()).ok();
-            mine.retain(|(id, at)| {
-                now < at.saturating_add(EXPIRY_SECS)
-                    && store
-                        .as_ref()
-                        .is_some_and(|st| st.inbox_created(id).ok().flatten().is_some())
-            });
-            if mine.len() >= PENDING_PER_AGENT {
-                return err(ErrorCode::TooManyPending);
+            for list in pending.values_mut() {
+                list.retain(|(id, _)| live.contains(id));
             }
-            if store.is_some_and(|st| st.inbox_count().unwrap_or(0) >= PENDING_TOTAL) {
+            let known: HashSet<RowId> = pending.values().flatten().map(|(id, _)| *id).collect();
+            let unattributed = live.iter().filter(|id| !known.contains(*id)).count();
+            let mine = pending.get(key).map_or(0, Vec::len);
+            if mine + unattributed >= PENDING_PER_AGENT || live.len() >= PENDING_TOTAL {
                 return err(ErrorCode::TooManyPending);
             }
         }
@@ -443,7 +450,13 @@ fn status_of(s: &VaultSession, id: &RowId, now: u64) -> Response {
             .ok()
             .and_then(|st| tasks::locked_status(&st, id, now)),
     };
-    task(id, status.unwrap_or(TaskStatus::NeedsYou).wire())
+    match status {
+        Some(st) => task(id, st.wire()),
+        // Locked, and it's no longer waiting (answered): the outcome is
+        // sealed until unlock. Never guess "waiting".
+        None if s.vault().is_err() => err(locked_or_none(s)),
+        None => err(ErrorCode::UnknownTask),
+    }
 }
 
 /// The seam for running a command with a project's secrets. Running needs its

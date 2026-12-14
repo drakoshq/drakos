@@ -52,9 +52,20 @@ fn values() {
         String::new(),
         "x".repeat(agent::MAX_VALUE + 1),
         "a\0b".into(),
+        // Control characters: JSON writes each as six bytes, so a full-size
+        // value of them wouldn't fit in one IPC frame.
+        "\u{1}".repeat(agent::MAX_VALUE),
+        "a\u{7f}b".into(),
     ] {
         assert_eq!(agent::value(&bad), Err(InputError::BadValue));
     }
+    // Tabs and line breaks are fine (PEM keys, JSON blobs).
+    assert!(agent::value("-----BEGIN KEY-----\r\nabc\n\tdef").is_ok());
+    // The worst value allowed still fits in a frame.
+    let worst = "\"".repeat(agent::MAX_VALUE);
+    assert!(agent::value(&worst).is_ok());
+    // At most doubled by JSON, leaving room for the other fields.
+    assert!(serde_json::to_vec(&worst).unwrap().len() < drakos_core::ipc::MAX_FRAME - 16 * 1024);
 }
 
 #[test]

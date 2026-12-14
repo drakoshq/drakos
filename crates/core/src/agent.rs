@@ -27,7 +27,7 @@ pub enum InputError {
     BadEnv,
     #[error("Use a project like acme or acme/api")]
     BadProject,
-    #[error("Values are 1 byte to 16 KB")]
+    #[error("Values are 1 byte to 16 KB of text")]
     BadValue,
     #[error("Use a site like stripe.com")]
     BadSite,
@@ -78,8 +78,12 @@ pub fn project(s: &str) -> Result<Vec<String>, InputError> {
     }
 }
 
+/// 1 byte to 16 KB, with no control characters except tab and line breaks.
+/// (JSON writes a control character as six bytes; without them a value at
+/// most doubles, so any value allowed fits in one IPC frame.)
 pub fn value(s: &str) -> Result<(), InputError> {
-    if s.is_empty() || s.len() > MAX_VALUE || s.contains('\0') {
+    let control = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r');
+    if s.is_empty() || s.len() > MAX_VALUE || s.chars().any(control) {
         return Err(InputError::BadValue);
     }
     Ok(())

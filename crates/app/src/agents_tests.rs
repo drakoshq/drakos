@@ -259,6 +259,61 @@ fn rate_limits_and_caps_per_agent() {
     );
 }
 
+/// A restart forgets which agent made which waiting task, so waiting tasks it
+/// can't attribute count against every agent: the cap still holds.
+#[test]
+fn the_per_agent_cap_survives_a_restart() {
+    let mut t = setup();
+    for i in 0..PENDING_PER_AGENT {
+        if i > 0 && i % WRITES_PER_MINUTE == 0 {
+            t.later(61);
+        }
+        task_of(&t.ask(add(&format!("K{i}"), VALUE)));
+    }
+    t.later(61);
+    t.desk = AgentDesk::new(|| {});
+    assert_eq!(
+        code(&t.ask(add("AFTER_RESTART", VALUE))),
+        ErrorCode::TooManyPending
+    );
+}
+
+/// Expired requests stop counting towards the cap on waiting tasks.
+#[test]
+fn expired_requests_free_the_cap() {
+    let mut t = setup();
+    let agents: Vec<Peer> = (0..PENDING_TOTAL / PENDING_PER_AGENT)
+        .map(|a| peer(ClientKind::Mcp, Some(&format!(r"C:\tools\agent{a}.exe"))))
+        .collect();
+    // Each agent's writes per minute are limited: fill in two passes.
+    for pass in 0..PENDING_PER_AGENT / WRITES_PER_MINUTE {
+        for (a, p) in agents.iter().enumerate() {
+            for i in 0..WRITES_PER_MINUTE {
+                task_of(&t.ask_as(p, add(&format!("A{a}_{pass}_{i}"), VALUE)));
+            }
+        }
+        t.later(61);
+    }
+    let newcomer = peer(ClientKind::Mcp, Some(r"C:\tools\newcomer.exe"));
+    assert_eq!(
+        code(&t.ask_as(&newcomer, add("FULL", VALUE))),
+        ErrorCode::TooManyPending
+    );
+    t.later(EXPIRY_SECS);
+    task_of(&t.ask_as(&newcomer, add("ROOM_AGAIN", VALUE)));
+}
+
+/// Approved, then locked: a retry can't know the outcome, so it says the
+/// vault is locked instead of claiming the task is waiting.
+#[test]
+fn a_retry_after_approve_and_lock_says_locked() {
+    let mut t = setup();
+    let (a, _) = task_of(&t.ask(add("K", VALUE)));
+    approve(&t, &a);
+    t.lock();
+    assert_eq!(code(&t.ask(add("K", VALUE))), ErrorCode::Locked);
+}
+
 #[test]
 fn run_always_refuses_for_now() {
     let mut t = setup();

@@ -415,9 +415,11 @@ impl Vault {
         let id = crypto::random_id();
         let blob = seal_entry(&pk, &self.header().vault_id, &id, sub, value, now)?;
         self.store.inbox_put(&id, now, &blob)?;
-        // Received by the app itself just now: a rule may apply.
-        if let Some(p) = self.open_pending(&id)? {
-            self.try_rule(p, now)?;
+        // Received by the app itself just now: a rule may apply. The entry is
+        // accepted either way: if the automatic save fails, it waits for a
+        // person, and the agent still gets its task id.
+        if let Ok(Some(p)) = self.open_pending(&id) {
+            let _ = self.try_rule(p, now);
         }
         Ok(id)
     }

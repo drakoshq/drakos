@@ -208,7 +208,7 @@ impl ErrorCode {
             ErrorCode::BadName => "Names use A-Z, 0-9 and _, and start with a letter",
             ErrorCode::BadEnv => "Use development, staging or production",
             ErrorCode::BadProject => "Use a project like acme or acme/api",
-            ErrorCode::BadValue => "Values are 1 byte to 16 KB",
+            ErrorCode::BadValue => "Values are 1 byte to 16 KB of text",
             ErrorCode::BadSite => "Use a site like stripe.com",
             ErrorCode::BadNote => "Notes are at most 500 characters",
             ErrorCode::BadNames => "Ask for 1 to 10 names, each once",
