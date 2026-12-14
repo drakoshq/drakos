@@ -145,3 +145,66 @@ test("search finds a login by username", async ({ page }) => {
   await expect(page).toHaveURL(/#\/logins\/oldforum$/);
   await expect(page.getByRole("heading", { name: "Old forum" })).toBeVisible();
 });
+
+type Stub = { __drakosBackend: Record<string, (...a: unknown[]) => Promise<unknown>> };
+/** Make one backend call answer after `ms`. */
+const slow = (page: Page, name: string, ms: number) =>
+  page.evaluate(
+    ([name, ms]) => {
+      const b = (window as unknown as Stub).__drakosBackend;
+      const real = b[name]!.bind(b);
+      b[name] = async (...a: unknown[]) => {
+        const v = await real(...a);
+        await new Promise((r) => setTimeout(r, ms));
+        return v;
+      };
+    },
+    [name, ms] as const,
+  );
+
+test("typing a password wins over one still being generated", async ({ page }) => {
+  await slow(page, "generatePassword", 400);
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add login" });
+  await dialog.getByRole("button", { name: "Generate password" }).click();
+  const password = dialog.getByLabel("Password", { exact: true });
+  await password.fill("typed-by-hand-123");
+  await page.waitForTimeout(700);
+  await expect(password).toHaveValue("typed-by-hand-123");
+});
+
+test("a folder called No folder is a folder", async ({ page }) => {
+  await page.evaluate(() => (window as unknown as Stub).__drakosBackend.createLoginFolder!("No folder"));
+  await page.getByRole("tab", { name: "Settings" }).click();
+  await page.getByRole("tab", { name: "Logins" }).click();
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add login" });
+  await dialog.getByLabel("Title").fill("Filed");
+  await dialog.getByRole("button", { name: "No folder" }).click();
+  const options = page.getByRole("menuitemradio", { name: "No folder" });
+  await expect(options).toHaveCount(2);
+  await options.nth(1).click();
+  await dialog.getByRole("button", { name: "Add login" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(side(page).getByRole("link", { name: /^No folder/ })).toContainText("1");
+});
+
+test("a revealed password hides when a new one is saved", async ({ page }) => {
+  await page.getByRole("button", { name: "Reveal password" }).click();
+  await expect(page.getByText("harbor-quartz-lantern-6")).toBeVisible();
+  await page.getByRole("button", { name: "Edit" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit login" });
+  await dialog.getByLabel("Password", { exact: true }).fill("a-brand-new-long-password");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("harbor-quartz-lantern-6")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reveal password" })).toBeVisible();
+});
+
+test("a reveal that lands after the window lost focus isn't shown", async ({ page }) => {
+  await slow(page, "revealLogin", 400);
+  await page.getByRole("button", { name: "Reveal password" }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await page.waitForTimeout(700);
+  await expect(page.getByText("harbor-quartz-lantern-6")).toHaveCount(0);
+});

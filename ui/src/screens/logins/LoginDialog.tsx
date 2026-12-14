@@ -184,7 +184,12 @@ export function LoginDialog({
           label="Password"
           labelStyle={gap}
           value={password}
-          onChange={(v) => (setPassword(v), clear("password"))}
+          onChange={(v) => {
+            // Typing wins over a password still being generated.
+            genSeq.current += 1;
+            setPassword(v);
+            clear("password");
+          }}
           error={errors.password}
           secret
           initiallyVisible={false}
@@ -225,12 +230,15 @@ export function LoginDialog({
         <span className="flabel" style={gap}>
           Folder
         </span>
-        <Select<string>
+        {/* "No folder" is a label, not a value: a folder may have that name. */}
+        <Select
           label="Folder"
           icon="folder"
           value={folder ?? NO_FOLDER}
-          options={[NO_FOLDER, ...folders]}
-          onChange={(v) => setFolder(v === NO_FOLDER ? null : v)}
+          items={[
+            { label: NO_FOLDER, checked: folder === null, onSelect: () => setFolder(null) },
+            ...folders.map((f) => ({ label: f, checked: folder === f, onSelect: () => setFolder(f) })),
+          ]}
           menuStyle={{ width: 200 }}
         />
 

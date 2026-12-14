@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useApp, useData } from "../../app/AppContext";
 import { useToast } from "../../app/toast";
 import { useBackend } from "../../backend/context";
@@ -68,29 +68,34 @@ export function LoginView({ login, filter }: { login: LoginDetail; filter?: Logi
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  // A reveal answers for the login it was asked about; a late one for another is dropped.
-  const current = useRef(login.id);
-  current.current = login.id;
-  useEffect(() => setRevealed(null), [login.id]);
-  // Same rule as secrets: a revealed password hides after 20 s or on window blur.
+  // Hiding also cancels a reveal still on its way: its answer is dropped.
+  const revealSeq = useRef(0);
+  const hide = useCallback(() => {
+    revealSeq.current += 1;
+    setRevealed(null);
+  }, []);
+  // Another login, or this one's password saved anew: what's shown is stale.
+  const passwordKey = `${login.id}:${login.updatedAt}:${login.history.length}`;
+  useEffect(() => hide(), [passwordKey, hide]);
+  // Same rule as secrets: a revealed password hides after 20 s or on window
+  // blur, and a blur while a reveal is pending stops it showing at all.
+  useEffect(() => {
+    window.addEventListener("blur", hide);
+    return () => window.removeEventListener("blur", hide);
+  }, [hide]);
   useEffect(() => {
     if (revealed === null) return;
-    const hide = () => setRevealed(null);
     const t = window.setTimeout(hide, REVEAL_MS);
-    window.addEventListener("blur", hide);
-    return () => {
-      window.clearTimeout(t);
-      window.removeEventListener("blur", hide);
-    };
-  }, [revealed]);
+    return () => window.clearTimeout(t);
+  }, [revealed, hide]);
 
   const fail = (e: unknown, what: string) => toast.error(e instanceof Error ? e.message : what);
 
   async function reveal() {
-    const askedFor = login.id;
+    const seq = ++revealSeq.current;
     try {
-      const value = await backend.revealLogin(askedFor);
-      if (current.current === askedFor) setRevealed(value);
+      const value = await backend.revealLogin(login.id);
+      if (seq === revealSeq.current && document.hasFocus()) setRevealed(value);
     } catch (e) {
       fail(e, "Couldn't reveal");
     }
@@ -160,7 +165,7 @@ export function LoginView({ login, filter }: { login: LoginDetail; filter?: Logi
             )}
             <span className="row">
               {revealed !== null ? (
-                <IconButton small icon="eyeoff" label="Hide password" onClick={() => setRevealed(null)} />
+                <IconButton small icon="eyeoff" label="Hide password" onClick={hide} />
               ) : (
                 <IconButton small icon="eye" label="Reveal password" onClick={() => void reveal()} />
               )}
@@ -223,7 +228,7 @@ export function LoginView({ login, filter }: { login: LoginDetail; filter?: Logi
                         fail(e, "Couldn't restore");
                         return;
                       }
-                      setRevealed(null);
+                      hide();
                       invalidate();
                       toast("Restored", "· password");
                     }}
